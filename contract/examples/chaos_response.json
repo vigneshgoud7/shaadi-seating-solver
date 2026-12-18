@@ -1,0 +1,61 @@
+{
+  "wedding": {
+    "weddingId": "shaadi-demo",
+    "guests": [
+      {"id": "g01", "name": "Asha Mehta", "family": "Mehta", "accessible": true, "coldSensitive": true},
+      {"id": "g02", "name": "Neel Mehta", "family": "Mehta", "accessible": false, "coldSensitive": false},
+      {"id": "g03", "name": "Riya Shah", "family": "Shah", "accessible": false, "coldSensitive": false},
+      {"id": "g04", "name": "Dev Shah", "family": "Shah", "accessible": false, "coldSensitive": false},
+      {"id": "g05", "name": "Farah Khan", "family": "Khan", "accessible": true, "coldSensitive": false},
+      {"id": "g06", "name": "Zoya Khan", "family": "Khan", "accessible": false, "coldSensitive": false},
+      {"id": "g07", "name": "Maya Rao", "family": "Rao", "accessible": false, "coldSensitive": true},
+      {"id": "g08", "name": "Ishaan Rao", "family": "Rao", "accessible": false, "coldSensitive": false},
+      {"id": "g09", "name": "Arjun Patel", "family": "Patel", "accessible": false, "coldSensitive": false},
+      {"id": "g10", "name": "Sana Ali", "family": "Ali", "accessible": false, "coldSensitive": false},
+      {"id": "g11", "name": "Tara Sen", "family": "Sen", "accessible": false, "coldSensitive": false},
+      {"id": "g12", "name": "Kabir Sen", "family": "Sen", "accessible": false, "coldSensitive": false}
+    ],
+    "tables": [
+      {"id": "table-1", "capacity": 6, "warmth": 90, "accessible": true, "available": true, "x": 120, "y": 120},
+      {"id": "table-2", "capacity": 6, "warmth": 80, "accessible": true, "available": true, "x": 320, "y": 120},
+      {"id": "table-3", "capacity": 6, "warmth": 60, "accessible": false, "available": false, "x": 220, "y": 300}
+    ],
+    "edges": [
+      {"a": "g03", "b": "g09", "type": "feud", "severity": 8},
+      {"a": "g09", "b": "g10", "type": "friend", "severity": 5},
+      {"a": "g01", "b": "g02", "type": "family", "severity": 7}
+    ]
+  },
+  "plan": {
+    "version": 2,
+    "assignments": {
+      "g01": "table-1",
+      "g02": "table-1",
+      "g03": "table-1",
+      "g04": "table-1",
+      "g05": "table-2",
+      "g06": "table-2",
+      "g07": "table-2",
+      "g08": "table-2",
+      "g09": "table-2",
+      "g10": "table-2",
+      "g11": "table-1",
+      "g12": "table-1"
+    },
+    "peaceScore": 100,
+    "status": "FEASIBLE",
+    "violations": []
+  },
+  "diff": {
+    "moved": [
+      {"guestId": "g09", "from": "table-3", "to": "table-2"},
+      {"guestId": "g10", "from": "table-3", "to": "table-2"},
+      {"guestId": "g11", "from": "table-3", "to": "table-1"},
+      {"guestId": "g12", "from": "table-3", "to": "table-1"}
+    ],
+    "keptCount": 8,
+    "addedCount": 0,
+    "peaceBefore": 100,
+    "peaceAfter": 100
+  }
+}

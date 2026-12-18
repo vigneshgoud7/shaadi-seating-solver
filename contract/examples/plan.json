@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "assignments": {
+    "g01": "table-1",
+    "g02": "table-1",
+    "g03": "table-1",
+    "g04": "table-1",
+    "g05": "table-2",
+    "g06": "table-2",
+    "g07": "table-2",
+    "g08": "table-2",
+    "g09": "table-3",
+    "g10": "table-3",
+    "g11": "table-3",
+    "g12": "table-3"
+  },
+  "peaceScore": 100,
+  "status": "FEASIBLE",
+  "violations": []
+}
