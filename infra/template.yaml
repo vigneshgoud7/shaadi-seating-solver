@@ -1,0 +1,142 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  ShaadiSync AWS SAM template: Python 3.12 container-image Lambda (for ortools),
+  API Gateway HTTP API with CORS for all origins, and DynamoDB table ShaadiSyncPlans.
+
+Resources:
+  ShaadiSyncHttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+        AllowHeaders:
+          - "*"
+
+  ShaadiSyncPlansTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: ShaadiSyncPlans
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: weddingId
+          AttributeType: S
+        - AttributeName: version
+          AttributeType: N
+      KeySchema:
+        - AttributeName: weddingId
+          KeyType: HASH
+        - AttributeName: version
+          KeyType: RANGE
+
+  ShaadiSyncApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      PackageType: Image
+      Architectures:
+        - x86_64
+      MemorySize: 2048
+      Timeout: 30
+      Environment:
+        Variables:
+          PLANS_TABLE_NAME: !Ref ShaadiSyncPlansTable
+          SOLVE_STATE_MACHINE_ARN: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${AWS::StackName}-solve-workflow"
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ShaadiSyncPlansTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - states:StartSyncExecution
+                - states:StartExecution
+              Resource: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${AWS::StackName}-solve-workflow"
+      Events:
+        GetDemoWedding:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ShaadiSyncHttpApi
+            Path: /demo-wedding
+            Method: GET
+        PostSolve:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ShaadiSyncHttpApi
+            Path: /solve
+            Method: POST
+        PostSolveWorkflow:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ShaadiSyncHttpApi
+            Path: /solve-workflow
+            Method: POST
+        PostChaos:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ShaadiSyncHttpApi
+            Path: /chaos
+            Method: POST
+        GetPlans:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ShaadiSyncHttpApi
+            Path: /plans/{weddingId}
+            Method: GET
+    Metadata:
+      Dockerfile: backend/Dockerfile
+      DockerContext: ..
+      DockerTag: python3.12-v1
+
+  ShaadiSyncStateMachineLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/vendedlogs/states/${AWS::StackName}-solve-workflow"
+      RetentionInDays: 14
+
+  ShaadiSyncSolveStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub "${AWS::StackName}-solve-workflow"
+      Type: EXPRESS
+      DefinitionUri: statemachine/solve_workflow.asl.json
+      DefinitionSubstitutions:
+        LambdaFunctionArn: !GetAtt ShaadiSyncApiFunction.Arn
+      Logging:
+        Destinations:
+          - CloudWatchLogsLogGroup:
+              LogGroupArn: !GetAtt ShaadiSyncStateMachineLogGroup.Arn
+        IncludeExecutionData: true
+        Level: ALL
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ShaadiSyncApiFunction
+        - Statement:
+            - Effect: Allow
+              Action:
+                - logs:CreateLogDelivery
+                - logs:GetLogDelivery
+                - logs:UpdateLogDelivery
+                - logs:DeleteLogDelivery
+                - logs:ListLogDeliveries
+                - logs:PutResourcePolicy
+                - logs:DescribeResourcePolicies
+                - logs:DescribeLogGroups
+              Resource: "*"
+
+Outputs:
+  ApiEndpoint:
+    Description: HTTP API base URL ($default stage)
+    Value: !Sub "https://${ShaadiSyncHttpApi}.execute-api.${AWS::Region}.amazonaws.com"
+  FunctionArn:
+    Description: ShaadiSync Lambda container function ARN
+    Value: !GetAtt ShaadiSyncApiFunction.Arn
+  PlansTableName:
+    Description: DynamoDB table storing ShaadiSync plans
+    Value: !Ref ShaadiSyncPlansTable
+  SolveStateMachineArn:
+    Description: Express Step Functions state machine ARN for POST /solve-workflow
+    Value: !Ref ShaadiSyncSolveStateMachine

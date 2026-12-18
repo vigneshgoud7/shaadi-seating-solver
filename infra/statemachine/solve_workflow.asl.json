@@ -1,0 +1,94 @@
+{
+  "Comment": "ShaadiSync synchronous Express seating optimization workflow",
+  "StartAt": "ValidateInput",
+  "States": {
+    "ValidateInput": {
+      "Type": "Task",
+      "Resource": "${LambdaFunctionArn}",
+      "Parameters": {
+        "step": "ValidateInput",
+        "payload.$": "$"
+      },
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.errorInfo",
+          "Next": "ValidationFailed"
+        }
+      ],
+      "Next": "Optimize"
+    },
+    "Optimize": {
+      "Type": "Task",
+      "Resource": "${LambdaFunctionArn}",
+      "Parameters": {
+        "step": "Optimize",
+        "payload.$": "$"
+      },
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException",
+            "States.TaskFailed"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 2,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.errorInfo",
+          "Next": "WorkflowFailed"
+        }
+      ],
+      "Next": "ValidatePlan"
+    },
+    "ValidatePlan": {
+      "Type": "Task",
+      "Resource": "${LambdaFunctionArn}",
+      "Parameters": {
+        "step": "ValidatePlan",
+        "payload.$": "$"
+      },
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.errorInfo",
+          "Next": "ValidationFailed"
+        }
+      ],
+      "Next": "SavePlan"
+    },
+    "SavePlan": {
+      "Type": "Task",
+      "Resource": "${LambdaFunctionArn}",
+      "Parameters": {
+        "step": "SavePlan",
+        "payload.$": "$"
+      },
+      "Catch": [
+        {
+          "ErrorEquals": ["States.ALL"],
+          "ResultPath": "$.errorInfo",
+          "Next": "WorkflowFailed"
+        }
+      ],
+      "End": true
+    },
+    "ValidationFailed": {
+      "Type": "Fail",
+      "Error": "ValidationFailed",
+      "Cause": "Wedding input or generated seating plan failed contract validation."
+    },
+    "WorkflowFailed": {
+      "Type": "Fail",
+      "Error": "SolveWorkflowFailed",
+      "Cause": "Seating optimization workflow failed after retries. Please verify inputs or try again."
+    }
+  }
+}
