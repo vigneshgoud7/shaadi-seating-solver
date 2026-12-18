@@ -1,0 +1,138 @@
+{
+  "weddingId": "demo-wedding-01",
+  "guests": [
+    {
+      "id": "g1",
+      "name": "Aarav Sharma",
+      "family": "Sharma",
+      "accessible": false,
+      "coldSensitive": false
+    },
+    {
+      "id": "g2",
+      "name": "Priya Sharma",
+      "family": "Sharma",
+      "accessible": false,
+      "coldSensitive": false
+    },
+    {
+      "id": "g3",
+      "name": "Dadi Sharma",
+      "family": "Sharma",
+      "accessible": true,
+      "coldSensitive": true
+    },
+    {
+      "id": "g4",
+      "name": "Rohan Sharma",
+      "family": "Sharma",
+      "accessible": false,
+      "coldSensitive": false
+    },
+    {
+      "id": "g5",
+      "name": "Meera Kapoor",
+      "family": "Kapoor",
+      "accessible": false,
+      "coldSensitive": true
+    },
+    {
+      "id": "g6",
+      "name": "Vikram Kapoor",
+      "family": "Kapoor",
+      "accessible": false,
+      "coldSensitive": false
+    },
+    {
+      "id": "g7",
+      "name": "Nana Kapoor",
+      "family": "Kapoor",
+      "accessible": true,
+      "coldSensitive": false
+    },
+    {
+      "id": "g8",
+      "name": "Ananya Kapoor",
+      "family": "Kapoor",
+      "accessible": false,
+      "coldSensitive": false
+    },
+    {
+      "id": "g9",
+      "name": "Kabir Verma",
+      "family": "Verma",
+      "accessible": false,
+      "coldSensitive": false
+    },
+    {
+      "id": "g10",
+      "name": "Sanya Verma",
+      "family": "Verma",
+      "accessible": false,
+      "coldSensitive": false
+    },
+    {
+      "id": "g11",
+      "name": "Dev Patel",
+      "family": "Patel",
+      "accessible": false,
+      "coldSensitive": false
+    },
+    {
+      "id": "g12",
+      "name": "Isha Patel",
+      "family": "Patel",
+      "accessible": false,
+      "coldSensitive": false
+    }
+  ],
+  "tables": [
+    {
+      "id": "t1",
+      "capacity": 6,
+      "warmth": 90,
+      "accessible": true,
+      "available": true,
+      "x": 120,
+      "y": 160
+    },
+    {
+      "id": "t2",
+      "capacity": 6,
+      "warmth": 75,
+      "accessible": true,
+      "available": true,
+      "x": 340,
+      "y": 160
+    },
+    {
+      "id": "t3",
+      "capacity": 4,
+      "warmth": 35,
+      "accessible": false,
+      "available": true,
+      "x": 230,
+      "y": 340
+    }
+  ],
+  "edges": [
+    {
+      "a": "g4",
+      "b": "g9",
+      "type": "feud",
+      "severity": 9
+    },
+    {
+      "a": "g1",
+      "b": "g11",
+      "type": "friend",
+      "severity": 8
+    },
+    {
+      "a": "g5",
+      "b": "g6",
+      "type": "family",
+      "severity": 7
+    }
+  ]
+}

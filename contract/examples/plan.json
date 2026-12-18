@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "assignments": {
+    "g1": "t1",
+    "g2": "t1",
+    "g3": "t1",
+    "g4": "t1",
+    "g5": "t2",
+    "g6": "t2",
+    "g7": "t2",
+    "g8": "t2",
+    "g9": "t3",
+    "g10": "t3",
+    "g11": "t1",
+    "g12": "t3"
+  },
+  "peaceScore": 95,
+  "status": "OPTIMAL",
+  "violations": []
+}
