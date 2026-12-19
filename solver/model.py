@@ -5,8 +5,10 @@ from ortools.sat.python import cp_model
 
 if __package__:
     from . import config
+    from .validation import table_distance
 else:
     import config
+    from validation import table_distance
 
 
 def soft_edge_weight(edge: dict) -> int | float | None:
@@ -23,7 +25,7 @@ def _relationship_terms(
     model: cp_model.CpModel,
     edges: list[dict],
     x: dict[tuple[str, str], cp_model.IntVar],
-    table_ids: Collection[str],
+    table_ids: Collection[str], family_scale: int, hint: dict | None,
 ) -> list[cp_model.LinearExpr]:
     terms = []
     for index, edge in enumerate(edges):
@@ -39,17 +41,22 @@ def _relationship_terms(
             same_table = model.new_bool_var(f"same_table[{index},{table_id}]")
             model.add_bool_and([a_at_table, b_at_table]).only_enforce_if(same_table)
             model.add_bool_or([~a_at_table, ~b_at_table]).only_enforce_if(~same_table)
-            terms.append(weight * same_table)
+            if hint is not None:
+                model.add_hint(same_table, int(hint[a] == hint[b] == table_id))
+            terms.append(weight * (family_scale if edge["type"] == "family" else 1) * same_table)
     return terms
 
 
 def build_model(
-    wedding: dict, locked: dict[str, str], previous: dict[str, str]
+    wedding: dict, locked: dict[str, str], previous: dict[str, str],
+    *, rules=None, profile="balanced", hint=None,
 ) -> tuple[cp_model.CpModel, dict[tuple[str, str], cp_model.IntVar], list[str]]:
     """Build the seating constraints and report obvious conflicts."""
     model = cp_model.CpModel()
     guests = {guest["id"]: guest for guest in wedding["guests"]}
     tables = {table["id"]: table for table in wedding["tables"] if table["available"]}
+    rules = rules or {}
+    family_scale, warmth_scale, move_penalty = config.PLAN_PROFILES[profile]
     x = {
         (guest_id, table_id): model.new_bool_var(f"seat[{guest_id},{table_id}]")
         for guest_id in guests
@@ -62,9 +69,27 @@ def build_model(
             for table_id, table in tables.items():
                 if not table["accessible"]:
                     model.add(x[guest_id, table_id] == 0)
+        zone = rules.get("zones", {}).get(guest_id)
+        if zone is not None:
+            for table_id in tables:
+                if rules.get("tableZones", {}).get(table_id) != zone:
+                    model.add(x[guest_id, table_id] == 0)
 
     for table_id, table in tables.items():
         model.add(sum(x[guest_id, table_id] for guest_id in guests) <= table["capacity"])
+        slots = rules.get("wheelchairSlots", {}).get(table_id)
+        if slots is not None:
+            accessible_load = sum(x[g, table_id] for g, guest in guests.items() if guest["accessible"])
+            model.add(accessible_load <= slots)
+
+    for pair in rules.get("together", []):
+        for table_id in tables:
+            model.add(x[pair["a"], table_id] == x[pair["b"], table_id])
+    for pair in rules.get("distance", []):
+        for first, table in tables.items():
+            for second, other_table in tables.items():
+                if table_distance(table, other_table) < pair["distance"]:
+                    model.add_at_most_one(x[pair["a"], first], x[pair["b"], second])
 
     violations = []
     locked_seats = Counter()
@@ -108,12 +133,12 @@ def build_model(
             f"{accessible_seats} accessible seats are available after locks for other guests."
         )
 
-    terms = _relationship_terms(model, wedding["edges"], x, tables.keys())
+    terms = _relationship_terms(model, wedding["edges"], x, tables.keys(), family_scale, hint)
     cold_guests = [
         guest_id for guest_id, guest in guests.items() if guest["coldSensitive"]
     ]
     warmth_rewards = {
-        table_id: table["warmth"] * config.WARMTH_REWARD_PER_POINT
+        table_id: table["warmth"] * config.WARMTH_REWARD_PER_POINT * warmth_scale
         for table_id, table in tables.items()
     }
     terms.extend(
@@ -131,8 +156,17 @@ def build_model(
             # A previously seated guest must move if their table is unavailable.
             moved.append(1)
         else:
-            model.add_hint(prior_seat, 1)
+            if hint is None:
+                model.add_hint(prior_seat, 1)
             moved.append(1 - prior_seat)
-    model.maximize(sum(terms) - config.MOVEMENT_PENALTY * sum(moved))
+    if hint is not None:
+        for (guest_id, table_id), variable in x.items():
+            model.add_hint(variable, int(hint[guest_id] == table_id))
+    if profile == "stability":
+        # One retained seat outweighs the complete range of possible quality gains.
+        quality_bound = len(cold_guests) * config.MAX_WARMTH * config.WARMTH_REWARD_PER_POINT * warmth_scale
+        quality_bound += sum(abs(soft_edge_weight(edge) or 0) for edge in wedding["edges"]) * family_scale
+        move_penalty = max(move_penalty, quality_bound + 1)
+    model.maximize(sum(terms) - move_penalty * sum(moved))
 
     return model, x, violations

@@ -1,11 +1,15 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import DramaGraph from './drama/DramaGraph';
+import React, { lazy, Suspense, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import PeaceGauge from './drama/PeaceGauge';
+import Planner, { RecoveryImpact, SeatReview } from './planner/Planner';
+import { EMPTY_RULES, estimateWarmth, hasStudioRules, moveTogether, seatIssues } from './planner/data';
+import { listWorkspaces, saveWorkspace } from './planner/workspaces';
 import {
   applyChaos as apiApplyChaos,
   getDemoWedding as apiGetDemoWedding,
   getPlans as apiGetPlans,
   isApiConfigured,
+  plannerAction,
+  runPlanner,
   solveWedding as apiSolveWedding,
 } from './api/client';
 import {
@@ -35,6 +39,8 @@ import {
   Info,
   RefreshCw,
 } from 'lucide-react';
+
+const DramaGraph = lazy(() => import('./drama/DramaGraph'));
 
 /* ============================================================================
    1. DESIGN TOKENS & SEEDED MOCK DATA (Matches /contract/CONTRACT.md exactly)
@@ -218,27 +224,29 @@ function evaluatePlanScore(wedding, assignments) {
   const guestMap = Object.fromEntries(wedding.guests.map((g) => [g.id, g]));
 
   let penalty = 0;
-  let maxPenalty = 1;
+  let maxPenalty = 0;
   const conflicts = [];
 
-  // Feud & Friend edge evaluation
+  // Use the same cost budget as the API for the local preview.
   wedding.edges.forEach((edge) => {
     const ta = assignments[edge.a];
     const tb = assignments[edge.b];
     if (!ta || !tb) return;
 
     if (edge.type === 'feud') {
-      maxPenalty += edge.severity * 10;
+      if (edge.severity >= 8) return;
+      maxPenalty += edge.severity;
       if (ta === tb) {
-        penalty += edge.severity * 10;
+        penalty += edge.severity;
         const ga = guestMap[edge.a]?.name || edge.a;
         const gb = guestMap[edge.b]?.name || edge.b;
-        conflicts.push(`${ga} & ${gb} share ${ta} (severity ${edge.severity})`);
+        conflicts.push(`Feud ${ga} vs ${gb} (severity ${edge.severity}) share table ${ta}`);
       }
     } else if (edge.type === 'friend' || edge.type === 'family') {
-      maxPenalty += edge.severity * 1.5;
+      maxPenalty += 5;
       if (ta !== tb) {
-        penalty += edge.severity * 0.6;
+        penalty += 5;
+        conflicts.push(`${guestMap[edge.a].name} and ${guestMap[edge.b].name} sit apart at tables ${ta} and ${tb} (${edge.type})`);
       }
     }
   });
@@ -246,15 +254,16 @@ function evaluatePlanScore(wedding, assignments) {
   // Warmth penalty for cold-sensitive guests
   wedding.guests.forEach((g) => {
     if (!g.coldSensitive) return;
-    maxPenalty += 12;
+    maxPenalty += 100;
     const t = tableMap[assignments[g.id]];
-    if (t && t.warmth < 60) {
-      penalty += ((60 - t.warmth) / 60) * 12;
+    if (t && t.warmth < 100) {
+      penalty += 100 - t.warmth;
+      conflicts.push(`Cold-sensitive ${g.name} has warmth ${t.warmth}/100 at ${t.id}`);
     }
   });
 
   const rawScore = 100 * (1 - penalty / Math.max(maxPenalty, 1));
-  const peaceScore = Math.max(0, Math.min(100, Math.round(rawScore)));
+  const peaceScore = Math.max(0, Math.min(100, rawScore));
   return { peaceScore, conflicts };
 }
 
@@ -403,7 +412,7 @@ function runMockSolve(wedding, locked = {}, previous = null, version = 1) {
   }
 
   const { peaceScore, conflicts } = evaluatePlanScore(wedding, assignments);
-  const status = conflicts.length === 0 ? 'OPTIMAL' : 'FEASIBLE';
+  const status = 'FEASIBLE';
 
   return {
     version,
@@ -418,13 +427,13 @@ function runMockSolve(wedding, locked = {}, previous = null, version = 1) {
  * Applies a chaos event following CONTRACT.md:
  * baraat_early | heater_dies | extra_guests | table_collapse
  */
-function runMockChaos(wedding, plan, event, locked = {}) {
+function runMockChaos(wedding, plan, event, locked = {}, previous = plan) {
   const nextWedding = JSON.parse(JSON.stringify(wedding));
   const nextLocked = { ...locked };
   let addedCount = 0;
 
   if (event.type === 'baraat_early') {
-    const count = event.params?.count || 20;
+    const count = event.params.count;
     const firstN = nextWedding.guests.slice(0, count);
     firstN.forEach((g) => {
       if (plan.assignments[g.id]) {
@@ -437,11 +446,10 @@ function runMockChaos(wedding, plan, event, locked = {}) {
       ids.includes(t.id) ? { ...t, warmth: Math.max(0, t.warmth - 50) } : t
     );
   } else if (event.type === 'extra_guests') {
-    const count = event.params?.count || 20;
-    const family = event.params?.family || 'Sharma';
+    const { count, family } = event.params;
     const usedIds = new Set(nextWedding.guests.map((g) => g.id));
     let seq = nextWedding.guests.length + 1;
-    const anchor = nextWedding.guests.find((g) => g.family === family);
+    const relatives = nextWedding.guests.filter((g) => g.family === family);
     for (let i = 1; i <= count; i++) {
       let id = `G${String(seq).padStart(3, '0')}`;
       while (usedIds.has(id)) {
@@ -455,10 +463,10 @@ function runMockChaos(wedding, plan, event, locked = {}) {
         name: `Cousin ${FIRST_NAMES[(i * 3) % FIRST_NAMES.length]} ${family}`,
         family,
         accessible: false,
-        coldSensitive: i % 3 === 0,
+        coldSensitive: false,
       });
-      if (anchor) {
-        nextWedding.edges.push({ a: id, b: anchor.id, type: 'family', severity: 7 });
+      for (const relative of relatives) {
+        nextWedding.edges.push({ a: relative.id, b: id, type: 'family', severity: 1 });
       }
     }
     addedCount = count;
@@ -467,17 +475,15 @@ function runMockChaos(wedding, plan, event, locked = {}) {
     nextWedding.tables = nextWedding.tables.map((t) =>
       t.id === tableId ? { ...t, available: false } : t
     );
-    Object.keys(nextLocked).forEach((gid) => {
-      if (nextLocked[gid] === tableId) {
-        delete nextLocked[gid];
-      }
-    });
+    if (Object.values(nextLocked).includes(tableId)) {
+      throw new Error(`Unlock guests at ${tableId} before closing that table.`);
+    }
   }
 
   const nextPlan = runMockSolve(
     nextWedding,
     nextLocked,
-    plan,
+    previous,
     (plan.version || 1) + 1
   );
 
@@ -531,6 +537,7 @@ function VenueFloorPlanSVG({
   plan,
   selectedTableId,
   onSelectTable,
+  onDropGuest,
   onSelectGuest,
   filter = 'all',
   movedIds = new Set(),
@@ -683,6 +690,13 @@ function VenueFloorPlanSVG({
             opacity={dimmed ? 0.28 : 1}
             className="cursor-pointer transition-opacity duration-300"
             onClick={() => onSelectTable?.(table)}
+            onDragOver={(event) => { if (onDropGuest && table.available) event.preventDefault(); }}
+            onDrop={(event) => {
+              if (!onDropGuest || !table.available) return;
+              event.preventDefault();
+              const guestId = event.dataTransfer.getData('application/x-shaadi-guest');
+              if (guestId) onDropGuest(guestId, table.id);
+            }}
           >
             {/* Selection / Highlight Halo */}
             {(isSelected || isHighlighted || hasConflict) && (
@@ -805,6 +819,7 @@ function VenueFloorPlanSVG({
 
 const NAV_ITEMS = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'planner', label: 'Planner', icon: Sparkles },
   { id: 'guests', label: 'Guests', icon: Users },
   { id: 'floorplan', label: 'Floor Plan', icon: Map },
   { id: 'drama', label: 'Drama Graph', icon: GitBranch },
@@ -830,6 +845,13 @@ export default function App() {
   const [isSolving, setIsSolving] = useState(false);
   const [actionError, setActionError] = useState(null);
   const [movedHighlightIds, setMovedHighlightIds] = useState(new Set());
+  const [rules, setRules] = useState(EMPTY_RULES);
+  const [venue, setVenue] = useState([]);
+  const [baseline, setBaseline] = useState(null);
+  const [comparison, setComparison] = useState(null);
+  const [options, setOptions] = useState([]);
+  const [job, setJob] = useState(null);
+  const [workspaces, setWorkspaces] = useState(listWorkspaces);
   const movedTimerRef = useRef(null);
   const solveTimerRef = useRef(null);
   const chaosTimerRef = useRef(null);
@@ -843,12 +865,31 @@ export default function App() {
   const [guestFilter, setGuestFilter] = useState('all');
   const [seatFinderQuery, setSeatFinderQuery] = useState('Meera Sharma');
   const [activityLog, setActivityLog] = useState([
-    { id: 1, text: 'Initial seating plan v1 generated (OPTIMAL)', badge: 'Passed', tone: 'green' },
+    { id: 1, text: 'Initial demo seating plan generated', badge: 'Preview', tone: 'green' },
     { id: 2, text: 'Phupha Ji & Mama Ji separated automatically', badge: 'Resolved', tone: 'green' },
     { id: 3, text: 'Cold-sensitive guests prioritized to Stage Zone', badge: 'Optimal', tone: 'gold' },
   ]);
 
   const apiEnabled = isApiConfigured();
+  const advanced = hasStudioRules(rules) || venue.length > 0;
+
+  useEffect(() => {
+    let current = true;
+    setBaseline(null);
+    if (apiEnabled) {
+      plannerAction('baseline', { weddingId: wedding.weddingId })
+        .then((result) => { if (current) setBaseline(result.baseline); })
+        .catch(() => {});
+    } else {
+      try {
+        const saved = JSON.parse(localStorage.getItem(`shaadi:baseline:${wedding.weddingId}`));
+        if (saved?.plan?.assignments && Array.isArray(saved.tables)) setBaseline(saved);
+      } catch {
+        // Storage is optional for a local preview.
+      }
+    }
+    return () => { current = false; };
+  }, [apiEnabled, wedding.weddingId]);
 
   // Seed initial history & hydrate from Live API when VITE_API_URL is configured
   useEffect(() => {
@@ -953,9 +994,205 @@ export default function App() {
     setActivityLog((prev) => [{ id: Date.now() + Math.random(), text, badge, tone }, ...prev.slice(0, 7)]);
   }, []);
 
+  const studioContext = { wedding, locked, rules, venue, plan };
+  const baselineComparison = baseline && {
+    wedding: { ...wedding, tables: baseline.tables }, plan: baseline.plan,
+    label: `published plan v${baseline.plan.version}`,
+  };
+
+  function rememberPlan(next) {
+    setPlan(next);
+    setHistory((previous) => [next, ...previous]);
+    setOptions([]);
+  }
+
+  function localPlan(assignments) {
+    const { peaceScore, conflicts } = evaluatePlanScore(wedding, assignments);
+    return { version: plan.version + 1, assignments, status: 'FEASIBLE', peaceScore, violations: conflicts };
+  }
+
+  async function publishPlan() {
+    if (isSolving) return;
+    setActionError(null);
+    setIsSolving(true);
+    try {
+      const issues = seatIssues(wedding, plan.assignments, locked, rules);
+      if (issues.length) throw new Error(issues[0]);
+      if (apiEnabled) {
+        const result = await plannerAction('publish', studioContext);
+        if (result.issues.length) throw new Error(result.issues[0].message);
+        setBaseline(result.baseline);
+        rememberPlan(result.plan);
+      } else {
+        const next = { plan, tables: wedding.tables, publishedAt: Math.floor(Date.now() / 1000) };
+        localStorage.setItem(`shaadi:baseline:${wedding.weddingId}`, JSON.stringify(next));
+        setBaseline(next);
+      }
+      addLog('Published the current seating plan', 'Published', 'green');
+    } catch (error) {
+      setActionError(error.message);
+    } finally {
+      setIsSolving(false);
+    }
+  }
+
+  async function runStudio(mode) {
+    if (isSolving) return;
+    setActionError(null);
+    setIsSolving(true);
+    setOptions([]);
+    setJob(null);
+    try {
+      const usePublished = Boolean(baseline) && mode !== 'solve';
+      let result;
+      if (apiEnabled) {
+        result = await runPlanner({ ...studioContext, compare: mode === 'compare', usePublished }, setJob);
+      } else {
+        if (mode === 'compare' || hasStudioRules(rules)) throw new Error('Connect the planner API to solve advanced rules and compare plans.');
+        const changed = estimateWarmth(wedding, venue);
+        result = { wedding: changed, plan: runMockSolve(changed, locked, usePublished ? baseline.plan : plan, plan.version + 1) };
+      }
+      if (result.options) {
+        setOptions(result.options.map((option) => ({ ...option, wedding: result.wedding })));
+        return;
+      }
+      if (result.plan.status === 'INFEASIBLE') throw new Error(result.plan.violations.join(' ') || 'No valid plan found.');
+      const fallbackIssues = !apiEnabled && seatIssues(result.wedding, result.plan.assignments, locked, rules);
+      if (fallbackIssues?.length) throw new Error(fallbackIssues[0]);
+      setComparison(usePublished ? baselineComparison : { wedding, plan });
+      setWedding(result.wedding);
+      rememberPlan(result.plan);
+      setLastDiff(result.diff || null);
+      addLog(`Planner generated plan v${result.plan.version}`, result.plan.status, 'green');
+    } catch (error) {
+      setActionError(error.message);
+    } finally {
+      setIsSolving(false);
+    }
+  }
+
+  async function applyAlternative(option) {
+    if (isSolving || !option.metrics) return;
+    setIsSolving(true);
+    setActionError(null);
+    try {
+      const result = await plannerAction('save', { ...studioContext, wedding: option.wedding, plan: option.plan });
+      if (result.issues.length) throw new Error(result.issues[0].message);
+      setComparison(baselineComparison || { wedding, plan });
+      setWedding(option.wedding);
+      rememberPlan(result.plan);
+    } catch (error) {
+      setActionError(error.message);
+    } finally {
+      setIsSolving(false);
+    }
+  }
+
+  const inspectSeat = useCallback(async (guestId, tableId) => {
+    if (apiEnabled) {
+      const result = await plannerAction('inspect', { ...studioContext, guestId, tableId });
+      return { reasons: result.reasons, issues: result.issues.map((issue) => issue.message) };
+    }
+    const assignments = tableId ? moveTogether(plan.assignments, guestId, tableId, rules.together) : plan.assignments;
+    return { issues: seatIssues(wedding, assignments, locked, rules) };
+  }, [apiEnabled, wedding, plan, locked, rules, venue]);
+
+  async function moveSeat(guestId, tableId) {
+    if (isSolving) return { issues: ['Wait for the current planner run to finish.'] };
+    if (!wedding.guests.some((guest) => guest.id === guestId)) return { issues: ['Unknown guest.'] };
+    if (plan.assignments[guestId] === tableId) return { issues: ['The guest is already at this table.'] };
+    setIsSolving(true);
+    setActionError(null);
+    try {
+      const assignments = moveTogether(plan.assignments, guestId, tableId, rules.together);
+      const checked = seatIssues(wedding, assignments, locked, rules);
+      if (checked.length) return { issues: checked };
+      let next = localPlan(assignments);
+      if (apiEnabled) {
+        const result = await plannerAction('save', { ...studioContext, plan: next });
+        if (result.issues.length) return { issues: result.issues.map((issue) => issue.message) };
+        next = result.plan;
+      }
+      setComparison({ wedding, plan });
+      rememberPlan(next);
+      return { saved: true, issues: [] };
+    } finally {
+      setIsSolving(false);
+    }
+  }
+
+  function openWorkspace(snapshot) {
+    setWedding(snapshot.wedding);
+    setPlan(snapshot.plan);
+    setLocked(snapshot.locked || {});
+    setRules(snapshot.rules || EMPTY_RULES);
+    setVenue(snapshot.venue || []);
+    setHistory([snapshot.plan]);
+    setOptions([]);
+    setJob(null);
+    setSelectedGuest(null);
+    setSelectedTableId(snapshot.wedding.tables[0]?.id);
+    setComparison(null);
+    setLastDiff(null);
+    setActiveChaosLabel(null);
+  }
+
+  function saveDraft(name, copy) {
+    setActionError(null);
+    try {
+      const snapshot = { name, wedding, plan, locked, rules, venue };
+      if (copy) {
+        snapshot.wedding = { ...wedding, weddingId: `event-${crypto.randomUUID()}` };
+        snapshot.plan = { ...plan, version: 1 };
+      }
+      setWorkspaces(saveWorkspace(snapshot));
+      if (copy) openWorkspace(snapshot);
+      addLog(`Saved draft: ${name}`, 'Draft', 'green');
+    } catch (error) {
+      setActionError(`Could not save the draft: ${error.message}`);
+    }
+  }
+
+  function editRoster(guests) {
+    if (isSolving) return;
+    const ids = new Set(guests.map((guest) => guest.id));
+    const existing = new Set(wedding.guests.map((guest) => guest.id));
+    const retain = (map) => Object.fromEntries(Object.entries(map).filter(([id]) => ids.has(id) && existing.has(id)));
+    setWedding({ ...wedding, guests, edges: wedding.edges.filter((edge) => ids.has(edge.a) && ids.has(edge.b)) });
+    setLocked(retain(locked));
+    setRules({
+      ...rules, zones: retain(rules.zones),
+      together: rules.together.filter(({ a, b }) => ids.has(a) && ids.has(b)),
+      distance: rules.distance.filter(({ a, b }) => ids.has(a) && ids.has(b)),
+    });
+    setPlan({ ...plan, status: 'INFEASIBLE', assignments: retain(plan.assignments), peaceScore: 0,
+      violations: ['The roster changed. Solve to refresh the seating plan.'] });
+    setSelectedGuest(null);
+    setOptions([]);
+    setComparison(null);
+    setLastDiff(null);
+  }
+
+  function editTable(id, patch) {
+    if (isSolving || (!id && wedding.tables.length >= 80)) return;
+    if (id) {
+      setWedding((previous) => ({ ...previous, tables: previous.tables.map((table) => table.id === id ? { ...table, ...patch } : table) }));
+    } else {
+      let index = wedding.tables.length + 1;
+      while (wedding.tables.some((table) => table.id === `T${index}`)) index++;
+      const next = { id: `T${index}`, capacity: 8, accessible: false, available: true, warmth: 60, ...patch };
+      setWedding((previous) => ({ ...previous, tables: [...previous.tables, next] }));
+    }
+    setOptions([]);
+  }
+
   // API Action: Generate / Re-solve Seating
   const handleSolve = useCallback(async () => {
     if (isSolving) return;
+    if (advanced || baseline) {
+      await runStudio(baseline ? 'recover' : 'solve');
+      return;
+    }
     setActionError(null);
     setIsSolving(true);
 
@@ -996,7 +1233,7 @@ export default function App() {
         solveTimerRef.current = null;
       }
     }, 450);
-  }, [apiEnabled, isSolving, wedding, locked, plan, addLog]);
+  }, [apiEnabled, isSolving, wedding, locked, plan, addLog, advanced, baseline, rules, venue]);
 
   // API Action: Trigger Chaos Event & Animate diff.moved
   const handleChaos = useCallback(
@@ -1007,12 +1244,14 @@ export default function App() {
       setActiveChaosLabel(label);
 
       const applyResult = (res) => {
+        setComparison(baselineComparison || { wedding, plan });
+        setOptions([]);
         setWedding(res.wedding);
         setPlan(res.plan);
         if (res.locked) {
           setLocked(res.locked);
         } else if (event.type === 'baraat_early') {
-          const count = event.params?.count || 20;
+          const count = event.params.count;
           const nextLocked = { ...locked };
           res.wedding.guests.slice(0, count).forEach((g) => {
             if (res.plan.assignments?.[g.id]) {
@@ -1050,7 +1289,10 @@ export default function App() {
 
       if (apiEnabled) {
         try {
-          const res = await apiApplyChaos(wedding, plan, event);
+          const res = advanced || baseline || Object.keys(locked).length
+            ? await runPlanner({ ...studioContext, event, usePublished: Boolean(baseline) }, setJob)
+            : await apiApplyChaos(wedding, plan, event);
+          if (res.plan.status === 'INFEASIBLE') throw new Error(res.plan.violations.join(' '));
           applyResult(res);
         } catch (err) {
           setActionError(err?.message || 'Failed to apply chaos event.');
@@ -1060,10 +1302,17 @@ export default function App() {
         return;
       }
 
+      if (hasStudioRules(rules)) {
+        setActionError('Connect the planner API to recover with advanced seating rules.');
+        setIsSolving(false);
+        return;
+      }
+
       if (chaosTimerRef.current) clearTimeout(chaosTimerRef.current);
       chaosTimerRef.current = setTimeout(() => {
         try {
-          const res = runMockChaos(wedding, plan, event, locked);
+          const res = runMockChaos(wedding, plan, event, locked, baseline?.plan || plan);
+          if (res.plan.status === 'INFEASIBLE') throw new Error(res.plan.violations.join(' '));
           applyResult(res);
         } catch (err) {
           setActionError(err?.message || 'Failed to apply chaos event.');
@@ -1073,40 +1322,58 @@ export default function App() {
         }
       }, 600);
     },
-    [apiEnabled, isSolving, wedding, plan, locked, addLog]
+    [apiEnabled, isSolving, wedding, plan, locked, addLog, advanced, baseline, rules, venue]
   );
 
   const handleAddEdge = useCallback(
     async (edge) => {
+      if (isSolving) return;
+      if (!apiEnabled && hasStudioRules(rules)) {
+        setActionError('Connect the planner API to re-solve advanced seating rules.');
+        return;
+      }
       const nextWedding = {
         ...wedding,
         edges: [...wedding.edges, edge],
       };
-      setWedding(nextWedding);
-      addLog(`Added ${edge.type} edge (${edge.a} ↔ ${edge.b}, sev ${edge.severity})`, 'Edge', 'gold');
 
       if (apiEnabled) {
         try {
           setIsSolving(true);
-          const res = await apiSolveWedding(nextWedding, locked);
+          const res = advanced || baseline
+            ? await runPlanner({ ...studioContext, wedding: nextWedding, usePublished: Boolean(baseline) }, setJob)
+            : await apiSolveWedding(nextWedding, locked);
           const nextPlan = res?.plan || res;
+          if (nextPlan.status === 'INFEASIBLE') throw new Error(nextPlan.violations.join(' '));
+          setWedding(nextWedding);
           setPlan(nextPlan);
+          setOptions([]);
           setHistory((prev) => [nextPlan, ...prev]);
         } catch (err) {
-          setActionError(err?.message || 'Added edge locally, but re-solve failed.');
+          setActionError(err?.message || 'The new relationship could not be applied.');
+          return;
         } finally {
           setIsSolving(false);
         }
       } else {
         const nextPlan = runMockSolve(nextWedding, locked, plan, (plan.version || 1) + 1);
+        if (nextPlan.status === 'INFEASIBLE') {
+          setActionError(nextPlan.violations.join(' '));
+          return;
+        }
+        setWedding(nextWedding);
         setPlan(nextPlan);
+        setOptions([]);
         setHistory((prev) => [nextPlan, ...prev]);
       }
+      addLog(`Added ${edge.type} edge (${edge.a} ↔ ${edge.b}, sev ${edge.severity})`, 'Edge', 'gold');
     },
-    [apiEnabled, wedding, locked, plan, addLog]
+    [apiEnabled, wedding, locked, plan, addLog, isSolving, advanced, baseline, rules, venue]
   );
 
   const handleToggleLock = (guestId) => {
+    if (isSolving) return;
+    setOptions([]);
     setLocked((prev) => {
       const next = { ...prev };
       if (next[guestId]) {
@@ -1119,6 +1386,7 @@ export default function App() {
   };
 
   const handleResetDemo = async () => {
+    if (isSolving) return;
     if (solveTimerRef.current) {
       clearTimeout(solveTimerRef.current);
       solveTimerRef.current = null;
@@ -1136,6 +1404,11 @@ export default function App() {
     setLastDiff(null);
     setActiveChaosLabel(null);
     setMovedHighlightIds(new Set());
+    setOptions([]);
+    setComparison(null);
+    setRules(EMPTY_RULES);
+    setVenue([]);
+    setJob(null);
 
     if (apiEnabled) {
       try {
@@ -1212,7 +1485,7 @@ export default function App() {
             <h2 className="font-serif text-3xl font-semibold tracking-tight text-[#2C261E]">
               {plan.status === 'INFEASIBLE'
                 ? 'Seating plan needs attention.'
-                : 'Your seating plan is fully optimized.'}
+                : 'Your seating plan is ready.'}
             </h2>
             <div className="flex flex-wrap items-center gap-4 text-sm text-[#6E6353]">
               <span>
@@ -1590,6 +1863,14 @@ export default function App() {
               filter={floorFilter}
               movedIds={movedHighlightIds}
               highlightTableId={searchMatch ? plan.assignments[searchMatch.id] : null}
+              onDropGuest={async (guestId, tableId) => {
+                try {
+                  const result = await moveSeat(guestId, tableId);
+                  if (result.issues.length) setActionError(result.issues.join(' '));
+                } catch (error) {
+                  setActionError(error.message);
+                }
+              }}
             />
             {/* Legend */}
             <div className="mt-3 flex flex-wrap items-center gap-4 border-t border-[#EFE4CB] pt-3 text-xs text-[#6E6353]">
@@ -1657,6 +1938,11 @@ export default function App() {
                     <button
                       key={g.id}
                       onClick={() => setSelectedGuest(g)}
+                      draggable={!isSolving}
+                      onDragStart={(event) => {
+                        event.dataTransfer.effectAllowed = 'move';
+                        event.dataTransfer.setData('application/x-shaadi-guest', g.id);
+                      }}
                       className="flex w-full items-center justify-between rounded-xl border border-[#F3E9D2] bg-[#FBF8F1] px-3 py-2 text-left text-xs transition-colors hover:border-[#B8862D]"
                     >
                       <div>
@@ -1962,7 +2248,7 @@ export default function App() {
                 <div className="mt-4 flex items-center justify-between rounded-xl border border-[#EFE4CB] bg-[#FBF8F1] px-4 py-3 text-sm">
                   <span className="text-[#6E6353]">Peace Score</span>
                   <span className="font-bold text-[#2C261E]">
-                    {lastDiff.peaceBefore} → {lastDiff.peaceAfter}
+                    {Math.round(lastDiff.peaceBefore)} → {Math.round(lastDiff.peaceAfter)}
                   </span>
                 </div>
 
@@ -2361,11 +2647,22 @@ export default function App() {
             </div>
           )}
           {route === 'overview' && renderOverview()}
+          {route === 'planner' && <Planner wedding={wedding} plan={plan} baseline={baseline}
+            comparison={comparison} rules={rules} venue={venue} busy={isSolving} connected={apiEnabled}
+            onRules={(next) => { setRules(next); setOptions([]); }}
+            onVenue={(next) => { setVenue(next); setOptions([]); }}
+            onTable={editTable} onRoster={editRoster} onPublish={publishPlan} run={runStudio}
+            options={options} applyOption={applyAlternative} job={job}
+            workspaces={workspaces} onSaveWorkspace={saveDraft}
+            onOpenWorkspace={(id) => {
+              const snapshot = workspaces.find((item) => item.wedding.weddingId === id);
+              if (snapshot && window.confirm(`Open ${snapshot.name} and replace the current draft?`)) openWorkspace(snapshot);
+            }} />}
           {route === 'guests' && renderGuests()}
           {route === 'floorplan' && renderFloorPlan()}
-          {route === 'drama' && renderDrama()}
+          {route === 'drama' && <Suspense fallback={<p>Loading the relationship graph…</p>}>{renderDrama()}</Suspense>}
           {route === 'winter' && renderWinter()}
-          {route === 'chaos' && renderChaos()}
+          {route === 'chaos' && <>{renderChaos()}<RecoveryImpact comparison={comparison} wedding={wedding} plan={plan} /></>}
           {route === 'history' && renderHistory()}
           {route === 'seatfinder' && renderSeatFinder()}
         </div>
@@ -2374,7 +2671,7 @@ export default function App() {
       {/* Guest Quick-Info Modal */}
       {selectedGuest && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-sm rounded-2xl border border-[#D5BC84] bg-white p-5 shadow-2xl">
+          <div className="w-full max-w-sm max-h-[90vh] overflow-auto rounded-2xl border border-[#D5BC84] bg-white p-5 shadow-2xl">
             <div className="flex items-start justify-between">
               <div>
                 <p className="text-xs font-mono text-[#6E6353]">{selectedGuest.id}</p>
@@ -2412,6 +2709,8 @@ export default function App() {
                 </span>
               </div>
             </div>
+            <SeatReview key={selectedGuest.id} wedding={wedding} plan={plan} guest={selectedGuest}
+              inspect={inspectSeat} move={moveSeat} busy={isSolving} />
             <div className="mt-4 flex gap-2">
               <button
                 onClick={() => {

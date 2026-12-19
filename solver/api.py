@@ -5,9 +5,13 @@ from ortools.sat.python import cp_model
 if __package__:
     from . import config
     from .model import build_model, soft_edge_weight
+    from .repair import recovery_hint
+    from .validation import check_rule_conflicts, validate_assignments
 else:
     import config
     from model import build_model, soft_edge_weight
+    from repair import recovery_hint
+    from validation import check_rule_conflicts, validate_assignments
 
 
 def _score_plan(
@@ -73,13 +77,27 @@ def solve(
     wedding: dict, locked: dict | None = None, previous: dict | None = None
 ) -> dict:
     """Find a seating plan and penalize changes to any previous assignments."""
-    # Accept either a raw {guestId: tableId} mapping or a full Plan dict.
-    prev_assignments = (
-        previous.get("assignments", {})
-        if isinstance(previous, dict) and "assignments" in previous
-        else (previous or {})
+    plan, _ = solve_studio(wedding, locked, previous)
+    return plan
+
+
+def plan_from_assignments(wedding, assignments, *, status="FEASIBLE", version=1):
+    score, violations = _score_plan(wedding, assignments)
+    return {"version": version, "assignments": assignments, "peaceScore": score,
+            "status": status, "violations": violations}
+
+
+def solve_studio(wedding, locked=None, previous=None, *, rules=None, profile="balanced", seconds=10):
+    """Solve the contract model with optional studio rules and separate diagnostics."""
+    locked, previous, rules = locked or {}, previous or {}, rules or {}
+    # Preserve callers that pass a complete Plan instead of its assignment map.
+    if isinstance(previous.get("assignments"), dict):
+        previous = previous["assignments"]
+    hint = recovery_hint(wedding, locked, previous, rules)
+    model, x, violations = build_model(
+        wedding, locked, previous, rules=rules, profile=profile, hint=hint
     )
-    model, x, violations = build_model(wedding, locked or {}, prev_assignments)
+    violations.extend(check_rule_conflicts(wedding, locked, rules))
     plan = {
         "version": 1,
         "assignments": {},
@@ -87,11 +105,13 @@ def solve(
         "status": "INFEASIBLE",
         "violations": violations,
     }
+    details = {"outcome": "INFEASIBLE", "objective": None, "bestBound": None,
+               "feasibleHint": hint is not None, "recoveryHint": bool(previous) and hint is not None}
     if violations:
-        return plan
+        return plan, details
 
     solver = cp_model.CpSolver()
-    solver.parameters.max_time_in_seconds = 10
+    solver.parameters.max_time_in_seconds = seconds
     solver.parameters.num_workers = 4
     status = solver.solve(model)
 
@@ -101,23 +121,28 @@ def solve(
             for (guest_id, table_id), seat in x.items()
             if solver.boolean_value(seat)
         }
-        score, soft_violations = _score_plan(wedding, assignments)
-        plan.update(
-            assignments=assignments,
-            status=solver.status_name(status),
-            peaceScore=score,
-            violations=soft_violations,
-        )
+        if validate_assignments(wedding, assignments, locked, rules):
+            raise RuntimeError("Generated plan failed independent constraint checks.")
+        plan = plan_from_assignments(wedding, assignments, status=solver.status_name(status))
+        details.update(outcome=plan["status"], objective=solver.objective_value,
+                       bestBound=solver.best_objective_bound)
     elif status == cp_model.INFEASIBLE:
         violations.append(
+            "No seating plan satisfies the hard seating and venue rules."
+            if any(rules.values()) else
             "No seating plan satisfies capacity, accessibility, seat locks, and hard feuds."
         )
     elif status == cp_model.MODEL_INVALID:
+        details["outcome"] = "MODEL_INVALID"
         violations.append(f"CP-SAT rejected the seating model: {model.validate()}")
     else:
         # The contract has no separate status for a search that times out.
-        violations.append("No seating plan found before the 10-second solve limit.")
-    return plan
+        details["outcome"] = "TIME_LIMIT"
+        if hint is not None:
+            plan = plan_from_assignments(wedding, hint)
+        else:
+            violations.append(f"No seating plan found before the {seconds:g}-second solve limit.")
+    return plan, details
 
 
 def explain(wedding: dict, plan: dict, guestId: str) -> list[str]:
@@ -213,8 +238,8 @@ def _add_guests(wedding: dict, count: int, family: str) -> None:
         number += 1
 
 
-def apply_chaos(wedding: dict, plan: dict, event: dict) -> dict:
-    """Apply an event and recover seating with a penalty for each seat change."""
+def prepare_chaos(wedding, plan, event):
+    """Apply a contract event and return the seats it locks."""
     updated_wedding = deepcopy(wedding)
     previous = plan["assignments"]
     params = event["params"]
@@ -247,12 +272,14 @@ def apply_chaos(wedding: dict, plan: dict, event: dict) -> dict:
         case _:
             raise ValueError(f"Unknown event type: {event['type']}")
 
-    recovered = solve(updated_wedding, locked=locked, previous=previous)
-    recovered["version"] = plan["version"] + 1
+    return updated_wedding, locked
+
+
+def plan_diff(plan, recovered, added_count=0):
     assignments = recovered["assignments"]
     moved = []
     kept_count = 0
-    for guest_id, old_table in previous.items():
+    for guest_id, old_table in plan["assignments"].items():
         new_table = assignments.get(guest_id)
         # A move has two table IDs. The plan reports any guests left unseated.
         if new_table is None:
@@ -262,12 +289,20 @@ def apply_chaos(wedding: dict, plan: dict, event: dict) -> dict:
         else:
             moved.append({"guestId": guest_id, "from": old_table, "to": new_table})
 
-    diff = {
+    return {
         "moved": moved,
         "keptCount": kept_count,
         # Count guests added to the wedding, including any who could not be seated.
-        "addedCount": len(updated_wedding["guests"]) - len(wedding["guests"]),
+        "addedCount": added_count,
         "peaceBefore": plan["peaceScore"],
         "peaceAfter": recovered["peaceScore"],
     }
+
+
+def apply_chaos(wedding: dict, plan: dict, event: dict) -> dict:
+    """Apply an event and recover seating with a penalty for each seat change."""
+    updated_wedding, locked = prepare_chaos(wedding, plan, event)
+    recovered = solve(updated_wedding, locked=locked, previous=plan["assignments"])
+    recovered["version"] = plan["version"] + 1
+    diff = plan_diff(plan, recovered, len(updated_wedding["guests"]) - len(wedding["guests"]))
     return {"wedding": updated_wedding, "plan": recovered, "diff": diff}

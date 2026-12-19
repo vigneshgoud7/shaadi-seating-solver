@@ -73,6 +73,34 @@ flowchart LR
 
 ## How to Run Locally
 
+### Planner workspace
+
+The **Planner** screen supports roster CSV import and seating export, saved browser
+drafts, published versions, hard rules, venue editing, and side-by-side plan
+alternatives. Select a guest on the floor plan to read their seating reasons,
+check another table, or move them after validating the assignment. You can also
+drag a guest from the table inspector onto a destination table.
+
+To run the full planner without an AWS stack, use two terminals from the repository
+root. The local API holds published plans and runs in memory while it is running.
+
+```powershell
+python -m pip install -r solver/requirements.txt
+python -m backend.dev_server --port 3001
+```
+
+```powershell
+Set-Location frontend
+npm ci
+$env:VITE_API_URL = 'http://127.0.0.1:3001'
+npm run dev
+```
+
+The SAM stack includes a Standard Step Functions worker for the additive
+`POST /studio` endpoint. The frontend starts and polls background runs and reports
+measured stage durations. The existing contract endpoints still return their
+original response shapes. Saved wedding drafts live in the current browser.
+
 > **Note:** Check component directories as M1 (`solver`), M2 (`backend`/`infra`), and M3 (`frontend`) finalize their package manifests.
 
 ### 1. Generate the Demo Wedding Dataset

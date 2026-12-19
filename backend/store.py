@@ -6,12 +6,13 @@ from decimal import Decimal
 import logging
 import math
 import os
+from threading import Lock
 from typing import Any
 
 try:
     import boto3
     from boto3.dynamodb.conditions import Key
-    from botocore.exceptions import NoCredentialsError, NoRegionError
+    from botocore.exceptions import ClientError, NoCredentialsError, NoRegionError
 except ImportError:  # pragma: no cover - local fallback when boto3 is absent
     boto3 = None
     Key = None
@@ -22,12 +23,17 @@ except ImportError:  # pragma: no cover - local fallback when boto3 is absent
     class NoRegionError(Exception):
         pass
 
+    class ClientError(Exception):
+        pass
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_PLANS_TABLE_NAME = "ShaadiSyncPlans"
 
 # Local fallback store used only when AWS credentials/boto3 are unavailable outside Lambda.
 _MEMORY_PLANS: dict[str, dict[int, dict[str, Any]]] = {}
+_MEMORY_STUDIO = {}
+_MEMORY_LOCK = Lock()
 
 
 def to_dynamodb(value: Any) -> Any:
@@ -90,7 +96,7 @@ def list_plans(weddingId: str) -> list[dict[str, Any]]:
         try:
             items: list[dict[str, Any]] = []
             query_kwargs: dict[str, Any] = {
-                "KeyConditionExpression": Key("weddingId").eq(weddingId),
+                "KeyConditionExpression": Key("weddingId").eq(weddingId) & Key("version").gt(0),
                 "ScanIndexForward": True,
             }
             while True:
@@ -118,6 +124,7 @@ def _get_latest_version(weddingId: str) -> int:
             resp = table.query(
                 KeyConditionExpression=Key("weddingId").eq(weddingId),
                 ScanIndexForward=False,
+                ConsistentRead=True,
                 Limit=1,
             )
             items = resp.get("Items", [])
@@ -133,12 +140,10 @@ def _get_latest_version(weddingId: str) -> int:
 
 def save_plan(weddingId: str, plan: dict[str, Any]) -> dict[str, Any]:
     """Save a Plan for weddingId with monotonically increasing version and return it."""
-    latest_version = _get_latest_version(weddingId)
     requested_version = int(plan.get("version", 1)) if isinstance(plan, dict) else 1
-    version = max(latest_version + 1, requested_version)
 
     saved_plan = {
-        "version": version,
+        "version": requested_version,
         "assignments": dict(plan.get("assignments", {})),
         "peaceScore": from_dynamodb(plan.get("peaceScore", 0)),
         "status": plan.get("status", "INFEASIBLE"),
@@ -148,11 +153,49 @@ def save_plan(weddingId: str, plan: dict[str, Any]) -> dict[str, Any]:
     table = _get_table()
     if table is not None:
         try:
-            item = to_dynamodb({"weddingId": weddingId, **saved_plan})
-            table.put_item(Item=item)
-            return saved_plan
+            for _ in range(5):
+                saved_plan["version"] = max(_get_latest_version(weddingId) + 1, requested_version)
+                item = to_dynamodb({"weddingId": weddingId, **saved_plan})
+                try:
+                    table.put_item(Item=item, ConditionExpression="attribute_not_exists(#version)",
+                                   ExpressionAttributeNames={"#version": "version"})
+                    return saved_plan
+                except ClientError as exc:
+                    if exc.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                        raise
+            raise RuntimeError("Could not allocate a plan version after concurrent writes.")
         except (NoCredentialsError, NoRegionError):
             logger.warning("AWS credentials/region missing; storing plan in memory")
 
-    _MEMORY_PLANS.setdefault(weddingId, {})[version] = saved_plan
+    with _MEMORY_LOCK:
+        plans = _MEMORY_PLANS.setdefault(weddingId, {})
+        version = max(max(plans, default=0) + 1, requested_version)
+        saved_plan["version"] = version
+        plans[version] = saved_plan
     return saved_plan
+
+
+def read_studio_record(key, version=0):
+    table = _get_table()
+    if table is not None:
+        try:
+            item = table.get_item(Key={"weddingId": key, "version": version}, ConsistentRead=True)
+            return from_dynamodb(item.get("Item", {}).get("studio"))
+        except (NoCredentialsError, NoRegionError):
+            pass
+    return _MEMORY_STUDIO.get((key, version))
+
+
+def write_studio_record(key, record, *, version=0, expires_at=None):
+    table = _get_table()
+    if table is not None:
+        try:
+            item = {"weddingId": key, "version": version, "studio": record}
+            if expires_at is not None:
+                item["expiresAt"] = expires_at
+            table.put_item(Item=to_dynamodb(item))
+            return
+        except (NoCredentialsError, NoRegionError):
+            pass
+    with _MEMORY_LOCK:
+        _MEMORY_STUDIO[key, version] = record

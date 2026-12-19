@@ -512,12 +512,64 @@ def _handle_chaos(payload: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _studio_actions(payload):
+    try:
+        from backend.studio import handle_studio
+    except ImportError:
+        from studio import handle_studio
+
+    action = _require_str(payload.get("action"), "action")
+    if action == "baseline":
+        _require_str(payload.get("weddingId"), "weddingId")
+    elif action == "status":
+        job_id = _require_str(payload.get("jobId"), "jobId")
+        if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+            raise ValidationError("Invalid planner run ID.")
+    elif action in {"inspect", "publish", "save", "preview", "start"}:
+        wedding = payload.get("wedding")
+        guests, tables = _validate_wedding(wedding)
+        if len(guests) > 600 or len(tables) > 80 or len(wedding["edges"]) > 5000:
+            raise ValidationError("Studio supports up to 600 guests, 80 tables, and 5000 edges.")
+        if payload.get("locked") is not None:
+            _validate_locked(payload["locked"], guests, tables)
+        if action in {"inspect", "save", "publish"} or payload.get("plan") is not None:
+            _validate_plan(payload.get("plan"), guests, tables)
+        if action == "inspect":
+            guest_id = _require_str(payload.get("guestId"), "guestId")
+            if guest_id not in guests:
+                raise ValidationError("Unknown guest.")
+            if payload.get("tableId") is not None and _require_str(payload["tableId"], "tableId") not in tables:
+                raise ValidationError("Unknown destination table.")
+        if "event" in payload:
+            _validate_event(payload["event"], tables)
+            if payload["event"]["type"] == "extra_guests" and len(guests) + payload["event"]["params"]["count"] > 600:
+                raise ValidationError("The event would exceed 600 guests.")
+        for option in ("compare", "usePublished"):
+            if option in payload:
+                _require_bool(payload[option], option)
+    else:
+        raise ValidationError("Unknown planner action.")
+
+    cloud = os.environ.get("STUDIO_STATE_MACHINE_ARN") and os.environ.get("AWS_SAM_LOCAL") != "true"
+    try:
+        result = handle_studio(payload, _get_sfn_client() if cloud and action == "start" else None)
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
+    return _response(202 if action == "start" else 200, result)
+
+
 def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     """AWS Lambda entrypoint routing HTTP API and Step Functions workflow tasks."""
     event = event or {}
     if isinstance(event, dict) and "step" in event and not any(
         k in event for k in ("requestContext", "httpMethod", "rawPath")
     ):
+        if event["step"] == "StudioJob":
+            try:
+                from backend.studio import run_job
+            except ImportError:
+                from studio import run_job
+            return run_job(event["jobId"], event["payload"])
         return _handle_workflow_step(str(event["step"]), event.get("payload"))
 
     try:
@@ -540,6 +592,9 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         if method == "POST" and path == "/chaos":
             payload = _parse_json_body(event)
             return _handle_chaos(payload)
+
+        if method == "POST" and path == "/studio":
+            return _studio_actions(_parse_json_body(event))
 
         if method == "GET":
             match = _PLANS_PATH_RE.match(path)

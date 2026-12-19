@@ -23,6 +23,9 @@ Resources:
     Properties:
       TableName: ShaadiSyncPlans
       BillingMode: PAY_PER_REQUEST
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
       AttributeDefinitions:
         - AttributeName: weddingId
           AttributeType: S
@@ -41,11 +44,12 @@ Resources:
       Architectures:
         - x86_64
       MemorySize: 2048
-      Timeout: 30
+      Timeout: 55
       Environment:
         Variables:
           PLANS_TABLE_NAME: !Ref ShaadiSyncPlansTable
           SOLVE_STATE_MACHINE_ARN: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${AWS::StackName}-solve-workflow"
+          STUDIO_STATE_MACHINE_ARN: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${AWS::StackName}-studio"
       Policies:
         - DynamoDBCrudPolicy:
             TableName: !Ref ShaadiSyncPlansTable
@@ -54,7 +58,9 @@ Resources:
               Action:
                 - states:StartSyncExecution
                 - states:StartExecution
-              Resource: !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${AWS::StackName}-solve-workflow"
+              Resource:
+                - !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${AWS::StackName}-solve-workflow"
+                - !Sub "arn:${AWS::Partition}:states:${AWS::Region}:${AWS::AccountId}:stateMachine:${AWS::StackName}-studio"
       Events:
         GetDemoWedding:
           Type: HttpApi
@@ -86,6 +92,12 @@ Resources:
             ApiId: !Ref ShaadiSyncHttpApi
             Path: /plans/{weddingId}
             Method: GET
+        PostStudio:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref ShaadiSyncHttpApi
+            Path: /studio
+            Method: POST
     Metadata:
       Dockerfile: backend/Dockerfile
       DockerContext: ..
@@ -126,6 +138,27 @@ Resources:
                 - logs:DescribeResourcePolicies
                 - logs:DescribeLogGroups
               Resource: "*"
+
+  ShaadiSyncStudioStateMachine:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Name: !Sub "${AWS::StackName}-studio"
+      Type: STANDARD
+      Definition:
+        StartAt: RunPlanner
+        TimeoutSeconds: 60
+        States:
+          RunPlanner:
+            Type: Task
+            Resource: !GetAtt ShaadiSyncApiFunction.Arn
+            Parameters:
+              step: StudioJob
+              jobId.$: "$.jobId"
+              payload.$: "$.payload"
+            End: true
+      Policies:
+        - LambdaInvokePolicy:
+            FunctionName: !Ref ShaadiSyncApiFunction
 
 Outputs:
   ApiEndpoint:

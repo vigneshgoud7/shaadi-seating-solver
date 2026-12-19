@@ -1,0 +1,26 @@
+.planner { display: grid; gap: 1rem; color: #2c261e; }
+.planner-card { background: #fffdf7; border: 1px solid #e3d6be; border-radius: 1rem; padding: 1.1rem; margin-block: .65rem; }
+.planner-card h2 { font: 600 1.8rem Georgia, serif; }
+.planner-card h3, .planner-card summary, .planner-seat h4 { font: 600 1.15rem Georgia, serif; }
+.planner-card p, .planner-seat p { font-size: .875rem; color: #6a5e4e; margin-block: .45rem; }
+.planner-card summary { cursor: pointer; }
+.planner-card fieldset { border: 0; padding: 0; min-width: 0; }
+.planner-actions, .planner-fields, .planner-marker, .planner-stats { display: flex; gap: .65rem; flex-wrap: wrap; align-items: end; margin-block: .75rem; }
+.planner-fields label, .planner-marker label, .planner-seat label { display: grid; gap: .25rem; font-size: .8rem; }
+.planner-fields .planner-check, .planner-marker .planner-check { display: flex; align-items: center; gap: .35rem; min-height: 2.3rem; }
+.planner button, .planner-seat button, .planner select, .planner input:not([type=checkbox]), .planner-seat select { background: #fff; color: #31271d; border: 1px solid #cdbda1; border-radius: .5rem; padding: .45rem .65rem; font-size: .83rem; max-width: 100%; }
+.planner button, .planner-seat button { cursor: pointer; font-weight: 600; }
+.planner button:hover:not(:disabled), .planner-seat button:hover:not(:disabled) { background: #f4e8d2; }
+.planner button:disabled, .planner-seat button:disabled { opacity: .5; cursor: default; }
+.planner :focus-visible, .planner-seat :focus-visible { outline: 2px solid #8b4b35; outline-offset: 2px; }
+.planner-seat { margin-top: .8rem; color: #31271d; }
+.planner-seat ul { padding-left: 1.1rem; list-style-type: disc; font-size: .8rem; margin-block: .45rem; }
+.planner-card ol { padding-left: 1.35rem; list-style-type: decimal; font-size: .83rem; }
+.planner-table-wrap { overflow: auto; }
+.planner-card table { width: 100%; border-collapse: collapse; text-align: left; font-size: .83rem; }
+.planner-card th, .planner-card td { padding: .6rem; vertical-align: top; border-top: 1px solid #e9dfca; }
+.planner-card small { display: block; color: #6a5e4e; margin-top: .2rem; }
+.planner-stats span { padding: .45rem .65rem; border-radius: .45rem; background: #f3ead7; font-size: .83rem; }
+.planner-map { width: 100%; max-height: 450px; background: #faf5e9; border: 1px solid #ded0b6; border-radius: .7rem; touch-action: none; }
+.planner-map g { cursor: grab; }
+.planner-rules li { display: flex; gap: .7rem; align-items: center; margin-block: .4rem; font-size: .875rem; }

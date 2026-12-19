@@ -12,3 +12,11 @@ WARMTH_REWARD_PER_POINT = 1
 MOVEMENT_PENALTY = 1 + max(
     FRIEND_REWARD, FAMILY_REWARD, MAX_WARMTH * WARMTH_REWARD_PER_POINT
 )
+
+# Family reward multiplier, warmth multiplier, and base cost per changed seat.
+PLAN_PROFILES = {
+    "balanced": (1, 1, MOVEMENT_PENALTY),
+    "family": (8, 1, MOVEMENT_PENALTY),
+    "comfort": (1, 4, MOVEMENT_PENALTY),
+    "stability": (1, 1, MOVEMENT_PENALTY * 10),
+}

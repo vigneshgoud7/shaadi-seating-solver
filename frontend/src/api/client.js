@@ -72,3 +72,20 @@ export function applyChaos(wedding, plan, event) {
 export function getPlans(weddingId) {
   return request(`/plans/${encodeURIComponent(weddingId)}`, { method: "GET" });
 }
+
+export function plannerAction(action, payload = {}) {
+  return request("/studio", { method: "POST", body: { ...payload, action } });
+}
+
+export async function runPlanner(payload, onProgress) {
+  const { jobId } = await plannerAction("start", payload);
+  const deadline = Date.now() + 75000;
+  while (Date.now() < deadline) {
+    const state = await plannerAction("status", { jobId });
+    onProgress({ status: state.status, trace: state.trace });
+    if (state.status === "done") return state.result;
+    if (state.status === "failed") throw new Error(state.error);
+    await new Promise((resolve) => setTimeout(resolve, 700));
+  }
+  throw new Error("The planner run did not finish in time.");
+}
