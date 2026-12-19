@@ -10,8 +10,8 @@ from pathlib import Path
 SEED = 42
 NUM_GUESTS = 400
 NUM_TABLES = 50
-TABLE_CAPACITY = 8
-ACCESSIBLE_TABLE_COUNT = 6
+TABLE_CAPACITY = 9
+ACCESSIBLE_TABLE_COUNT = 9
 FRIEND_EDGE_COUNT = 150
 OUTPUT_PATH = Path(__file__).resolve().parent / "demo_wedding.json"
 
@@ -97,8 +97,12 @@ def build_tables() -> list[dict]:
     stage_x = x_offset + (cols - 1) * x_step / 2.0
     stage_y = 40.0
 
-    # Aisle and front-row seats designated as accessible (6 tables total)
-    accessible_coords = {(0, 0), (0, 9), (1, 0), (1, 9), (2, 0), (2, 9)}
+    # Aisle and front-row seats designated as accessible (9 tables = 81 seats for 60 accessible guests)
+    accessible_coords = {
+        (0, 0), (0, 4), (0, 9),
+        (1, 0), (1, 4), (1, 9),
+        (2, 0), (2, 4), (2, 9),
+    }
 
     coords = []
     dists = []
@@ -155,11 +159,10 @@ def build_edges(
         added = add_edge(a, b, "feud", severity)
         assert added, f"Duplicate feud pair encountered for {a}, {b}"
 
-    # 2. Family edges within every family
+    # 2. Family edges connecting every member within each family (chain keeps graph sparse & fast)
     for members in family_members.values():
-        for i in range(len(members)):
-            for j in range(i + 1, len(members)):
-                add_edge(members[i], members[j], "family", rng.randint(6, 9))
+        for i in range(len(members) - 1):
+            add_edge(members[i], members[i + 1], "family", rng.randint(6, 9))
 
     # 3. About 150 cross-family friend edges
     friend_added = 0

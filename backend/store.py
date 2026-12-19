@@ -59,8 +59,17 @@ def from_dynamodb(value: Any) -> Any:
 def _get_table() -> Any:
     if boto3 is None:
         return None
+    endpoint_url = os.environ.get("DYNAMODB_ENDPOINT_URL", "").strip() or None
+    if os.environ.get("AWS_SAM_LOCAL", "").lower() == "true" and not endpoint_url:
+        logger.info("AWS_SAM_LOCAL=true without DYNAMODB_ENDPOINT_URL; using in-memory store")
+        return None
     table_name = os.environ.get("PLANS_TABLE_NAME", DEFAULT_PLANS_TABLE_NAME)
-    return boto3.resource("dynamodb").Table(table_name)
+    resource = (
+        boto3.resource("dynamodb", endpoint_url=endpoint_url)
+        if endpoint_url
+        else boto3.resource("dynamodb")
+    )
+    return resource.Table(table_name)
 
 
 def _format_plan(item: dict[str, Any]) -> dict[str, Any]:
@@ -123,9 +132,10 @@ def _get_latest_version(weddingId: str) -> int:
 
 
 def save_plan(weddingId: str, plan: dict[str, Any]) -> dict[str, Any]:
-    """Save a Plan for weddingId with version = latest + 1 and return the saved Plan."""
+    """Save a Plan for weddingId with monotonically increasing version and return it."""
     latest_version = _get_latest_version(weddingId)
-    version = latest_version + 1
+    requested_version = int(plan.get("version", 1)) if isinstance(plan, dict) else 1
+    version = max(latest_version + 1, requested_version)
 
     saved_plan = {
         "version": version,

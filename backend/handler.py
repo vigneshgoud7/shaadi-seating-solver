@@ -452,7 +452,8 @@ def _get_sfn_client() -> Any:
 def _handle_solve_workflow(payload: dict[str, Any]) -> dict[str, Any]:
     _validate_solve_payload(payload)
     state_machine_arn = os.environ.get("SOLVE_STATE_MACHINE_ARN", "").strip()
-    sfn_client = _get_sfn_client() if state_machine_arn else None
+    is_sam_local = os.environ.get("AWS_SAM_LOCAL", "").lower() == "true"
+    sfn_client = _get_sfn_client() if (state_machine_arn and not is_sam_local) else None
     if state_machine_arn and sfn_client is not None:
         try:
             resp = sfn_client.start_sync_execution(

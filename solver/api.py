@@ -73,8 +73,13 @@ def solve(
     wedding: dict, locked: dict | None = None, previous: dict | None = None
 ) -> dict:
     """Find a seating plan and penalize changes to any previous assignments."""
-    # Locks and previous assignments both map guest IDs to table IDs.
-    model, x, violations = build_model(wedding, locked or {}, previous or {})
+    # Accept either a raw {guestId: tableId} mapping or a full Plan dict.
+    prev_assignments = (
+        previous.get("assignments", {})
+        if isinstance(previous, dict) and "assignments" in previous
+        else (previous or {})
+    )
+    model, x, violations = build_model(wedding, locked or {}, prev_assignments)
     plan = {
         "version": 1,
         "assignments": {},
@@ -232,9 +237,13 @@ def apply_chaos(wedding: dict, plan: dict, event: dict) -> dict:
         case "extra_guests":
             _add_guests(updated_wedding, params["count"], params["family"])
         case "table_collapse":
+            matched = False
             for table in updated_wedding["tables"]:
                 if table["id"] == params["tableId"]:
                     table["available"] = False
+                    matched = True
+            if not matched:
+                raise ValueError(f"Unknown tableId: {params['tableId']}")
         case _:
             raise ValueError(f"Unknown event type: {event['type']}")
 

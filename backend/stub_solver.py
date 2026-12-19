@@ -164,9 +164,15 @@ def solve(
     assignments: dict[str, str] = {}
 
     locked_map = locked or {}
-    prev_assignments: dict[str, str] = (
-        previous.get("assignments", {}) if isinstance(previous, dict) else {}
-    )
+    if isinstance(previous, dict) and "assignments" in previous:
+        prev_assignments = previous.get("assignments", {})
+        next_version = int(previous.get("version", 0)) + 1
+    elif isinstance(previous, dict):
+        prev_assignments = previous
+        next_version = 1
+    else:
+        prev_assignments = {}
+        next_version = 1
 
     # 1. Honor explicitly locked assignments first.
     for gid, tid in locked_map.items():
@@ -229,10 +235,9 @@ def solve(
         occupants[best_table["id"]].append(gid)
 
     peace_score, status, violations = _evaluate_plan(wedding, assignments)
-    version = int(previous.get("version", 0)) + 1 if isinstance(previous, dict) else 1
 
     return {
-        "version": version,
+        "version": next_version,
         "assignments": assignments,
         "peaceScore": peace_score,
         "status": status,
@@ -341,7 +346,7 @@ def apply_chaos(
         else:
             kept_count += 1
 
-    added_count = sum(1 for gid in new_assignments if gid not in old_assignments)
+    added_count = len(updated_wedding.get("guests", [])) - len(wedding.get("guests", []))
 
     diff = {
         "moved": moved,

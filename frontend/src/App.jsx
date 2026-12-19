@@ -1,4 +1,13 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import DramaGraph from './drama/DramaGraph';
+import PeaceGauge from './drama/PeaceGauge';
+import {
+  applyChaos as apiApplyChaos,
+  getDemoWedding as apiGetDemoWedding,
+  getPlans as apiGetPlans,
+  isApiConfigured,
+  solveWedding as apiSolveWedding,
+} from './api/client';
 import {
   LayoutDashboard,
   Users,
@@ -278,8 +287,8 @@ function runMockSolve(wedding, locked = {}, previous = null, version = 1) {
   if (violations.length > 0) {
     return {
       version,
-      assignments: previous ? { ...previous.assignments } : {},
-      peaceScore: previous ? Math.max(0, previous.peaceScore - 25) : 0,
+      assignments: {},
+      peaceScore: 0,
       status: 'INFEASIBLE',
       violations,
     };
@@ -323,6 +332,7 @@ function runMockSolve(wedding, locked = {}, previous = null, version = 1) {
       if (!t || !t.available) return;
       if (occupancy[prevTid].length >= t.capacity) return;
       if (g.accessible && !t.accessible) return;
+      if (g.coldSensitive && t.warmth < 60) return;
       const hasHardFeud = (feudsByGuest[g.id] || []).some(
         (f) => f.severity >= 8 && occupancy[prevTid].includes(f.other)
       );
@@ -424,15 +434,22 @@ function runMockChaos(wedding, plan, event, locked = {}) {
   } else if (event.type === 'heater_dies') {
     const ids = event.params?.tableIds || [];
     nextWedding.tables = nextWedding.tables.map((t) =>
-      ids.includes(t.id) ? { ...t, warmth: Math.max(10, t.warmth - 50) } : t
+      ids.includes(t.id) ? { ...t, warmth: Math.max(0, t.warmth - 50) } : t
     );
   } else if (event.type === 'extra_guests') {
     const count = event.params?.count || 20;
     const family = event.params?.family || 'Sharma';
-    const existingCount = nextWedding.guests.length;
+    const usedIds = new Set(nextWedding.guests.map((g) => g.id));
+    let seq = nextWedding.guests.length + 1;
     const anchor = nextWedding.guests.find((g) => g.family === family);
     for (let i = 1; i <= count; i++) {
-      const id = `G${String(existingCount + i).padStart(3, '0')}`;
+      let id = `G${String(seq).padStart(3, '0')}`;
+      while (usedIds.has(id)) {
+        seq += 1;
+        id = `G${String(seq).padStart(3, '0')}`;
+      }
+      usedIds.add(id);
+      seq += 1;
       nextWedding.guests.push({
         id,
         name: `Cousin ${FIRST_NAMES[(i * 3) % FIRST_NAMES.length]} ${family}`,
@@ -450,6 +467,11 @@ function runMockChaos(wedding, plan, event, locked = {}) {
     nextWedding.tables = nextWedding.tables.map((t) =>
       t.id === tableId ? { ...t, available: false } : t
     );
+    Object.keys(nextLocked).forEach((gid) => {
+      if (nextLocked[gid] === tableId) {
+        delete nextLocked[gid];
+      }
+    });
   }
 
   const nextPlan = runMockSolve(
@@ -502,330 +524,6 @@ function getWarmthLabel(warmth, available = true) {
 }
 
 /**
- * Member 4 Integration Component: <PeaceGauge />
- * Props: { score, previous, compact }
- */
-function PeaceGauge({ score = 88, previous = null, compact = false }) {
-  const [showTip, setShowTip] = useState(false);
-  const delta = previous !== null && previous !== undefined ? score - previous : null;
-
-  const radius = compact ? 42 : 68;
-  const stroke = compact ? 8 : 11;
-  const circumference = 2 * Math.PI * radius;
-  const offset = circumference - (Math.max(0, Math.min(100, score)) / 100) * circumference;
-
-  const gaugeColor =
-    score >= 80 ? COLORS.warm : score >= 60 ? COLORS.gold : COLORS.conflict;
-
-  return (
-    <div className="relative inline-flex flex-col items-center">
-      <div
-        className="relative flex items-center justify-center"
-        style={{ width: (radius + stroke) * 2, height: (radius + stroke) * 2 }}
-      >
-        <svg
-          className="-rotate-90"
-          width={(radius + stroke) * 2}
-          height={(radius + stroke) * 2}
-        >
-          <circle
-            cx={radius + stroke}
-            cy={radius + stroke}
-            r={radius}
-            fill="none"
-            stroke="#EFE4CB"
-            strokeWidth={stroke}
-          />
-          <circle
-            cx={radius + stroke}
-            cy={radius + stroke}
-            r={radius}
-            fill="none"
-            stroke={gaugeColor}
-            strokeWidth={stroke}
-            strokeLinecap="round"
-            strokeDasharray={circumference}
-            strokeDashoffset={offset}
-            className="transition-all duration-700 ease-out"
-          />
-        </svg>
-        <div className="absolute inset-0 flex flex-col items-center justify-center">
-          <span
-            className={`font-serif font-bold tracking-tight ${compact ? 'text-2xl' : 'text-4xl'}`}
-            style={{ color: COLORS.ink }}
-          >
-            {score}
-          </span>
-          <span className="text-[11px] font-medium" style={{ color: COLORS.inkMuted }}>
-            / 100
-          </span>
-        </div>
-      </div>
-
-      {!compact && (
-        <div className="mt-2 flex items-center gap-2">
-          <span className="text-xs font-semibold uppercase tracking-wider" style={{ color: COLORS.inkMuted }}>
-            Peace Score
-          </span>
-          {delta !== null && (
-            <span
-              className="rounded-full px-2 py-0.5 text-xs font-semibold"
-              style={{
-                backgroundColor: delta >= 0 ? '#E8F4EE' : '#FCEAEA',
-                color: delta >= 0 ? COLORS.warm : COLORS.conflict,
-              }}
-            >
-              {delta >= 0 ? `+${delta}` : delta}
-            </span>
-          )}
-          <button
-            type="button"
-            onClick={() => setShowTip((s) => !s)}
-            className="rounded-full p-0.5 text-[#8A7B63] hover:text-[#B8862D]"
-            title="View formula"
-          >
-            <Info className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
-      {showTip && (
-        <div className="absolute top-full z-20 mt-2 w-60 rounded-xl border border-[#E5D3A8] bg-white p-3 text-left text-xs shadow-lg">
-          <p className="font-semibold text-[#2C261E]">Peace Score Formula</p>
-          <p className="mt-1 font-mono text-[11px] text-[#9A6F22]">
-            100 * (1 - penalty / max_penalty)
-          </p>
-          <p className="mt-1 text-[#6E6353]">
-            Penalizes unresolved feuds, separated friends/family, and cold-sensitive guests at cool tables.
-          </p>
-        </div>
-      )}
-    </div>
-  );
-}
-
-/**
- * Member 4 Integration Component: <DramaGraph />
- * Props: { guests, edges, assignments, onSelectGuest }
- */
-function DramaGraph({ guests, edges, assignments, onSelectGuest }) {
-  const [filter, setFilter] = useState('all'); // all | feud | friend
-  const [selectedEdge, setSelectedEdge] = useState(null);
-
-  const guestMap = useMemo(
-    () => Object.fromEntries(guests.map((g) => [g.id, g])),
-    [guests]
-  );
-
-  // Pick guests that appear in edges so the graph is super clear and legible
-  const graphData = useMemo(() => {
-    const visibleEdges = edges.filter((e) => {
-      if (filter === 'feud') return e.type === 'feud';
-      if (filter === 'friend') return e.type === 'friend' || e.type === 'family';
-      return true;
-    });
-
-    const nodeIds = new Set();
-    visibleEdges.forEach((e) => {
-      nodeIds.add(e.a);
-      nodeIds.add(e.b);
-    });
-    const ids = Array.from(nodeIds).slice(0, 18);
-    const idSet = new Set(ids);
-
-    // Deterministic circular + slight radial layout for crisp aesthetics
-    const cx = 340;
-    const cy = 230;
-    const nodes = ids.map((id, idx) => {
-      const angle = (idx / Math.max(ids.length, 1)) * Math.PI * 2 - Math.PI / 2;
-      const r = idx % 2 === 0 ? 155 : 108;
-      return {
-        id,
-        guest: guestMap[id],
-        x: cx + Math.cos(angle) * r,
-        y: cy + Math.sin(angle) * r,
-      };
-    });
-    const posMap = Object.fromEntries(nodes.map((n) => [n.id, n]));
-
-    const filteredEdges = visibleEdges.filter((e) => idSet.has(e.a) && idSet.has(e.b));
-    return { nodes, posMap, edges: filteredEdges };
-  }, [edges, filter, guestMap]);
-
-  return (
-    <div className="rounded-2xl border border-[#E5D3A8] bg-white p-5 shadow-[0_6px_24px_-12px_rgba(184,134,45,0.18)]">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h3 className="font-serif text-lg font-semibold text-[#2C261E]">
-            Guest Relationship Network
-          </h3>
-          <p className="text-xs text-[#6E6353]">
-            Click any feud edge to inspect severity & current table separation
-          </p>
-        </div>
-        <div className="flex items-center gap-1.5 rounded-full bg-[#FBF8F1] p-1 border border-[#E5D3A8]">
-          {[
-            { id: 'all', label: 'All' },
-            { id: 'feud', label: 'Feuds Only' },
-            { id: 'friend', label: 'Friends & Family' },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setFilter(tab.id)}
-              className={`rounded-full px-3 py-1 text-xs font-medium transition-all ${
-                filter === tab.id
-                  ? 'bg-[#B8862D] text-white shadow-sm'
-                  : 'text-[#6E6353] hover:text-[#2C261E]'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="relative overflow-hidden rounded-xl border border-[#EFE4CB] bg-[#FBF8F1]">
-        <svg viewBox="0 0 680 460" className="h-[390px] w-full">
-          {/* Edges */}
-          {graphData.edges.map((e, idx) => {
-            const p1 = graphData.posMap[e.a];
-            const p2 = graphData.posMap[e.b];
-            if (!p1 || !p2) return null;
-            const sameTable = assignments[e.a] && assignments[e.a] === assignments[e.b];
-            const isFeud = e.type === 'feud';
-            const isFriend = e.type === 'friend';
-            const color = isFeud
-              ? COLORS.conflict
-              : isFriend
-              ? COLORS.warm
-              : '#D5BC84';
-            const mx = (p1.x + p2.x) / 2;
-            const my = (p1.y + p2.y) / 2;
-            return (
-              <g
-                key={`${e.a}-${e.b}-${idx}`}
-                className="cursor-pointer"
-                onClick={() => setSelectedEdge(e)}
-              >
-                <line
-                  x1={p1.x}
-                  y1={p1.y}
-                  x2={p2.x}
-                  y2={p2.y}
-                  stroke={color}
-                  strokeWidth={isFeud ? 1.8 + e.severity * 0.25 : isFriend ? 2 : 1.3}
-                  strokeOpacity={isFeud ? (sameTable ? 1 : 0.72) : 0.65}
-                  strokeDasharray={isFeud && sameTable ? '6 3' : undefined}
-                />
-                {isFeud && e.severity >= 8 && (
-                  <g transform={`translate(${mx}, ${my})`}>
-                    <rect
-                      x="-46"
-                      y="-10"
-                      width="92"
-                      height="20"
-                      rx="10"
-                      fill="#FFFFFF"
-                      stroke={COLORS.conflict}
-                      strokeWidth="1"
-                    />
-                    <text
-                      textAnchor="middle"
-                      dominantBaseline="central"
-                      fontSize="9"
-                      fontWeight="600"
-                      fill={COLORS.conflict}
-                    >
-                      {e.severity}/10 {sameTable ? 'CLASH!' : 'Separated'}
-                    </text>
-                  </g>
-                )}
-              </g>
-            );
-          })}
-
-          {/* Nodes */}
-          {graphData.nodes.map((node) => {
-            const nameShort = (node.guest?.name || node.id).split(' ')[0];
-            const tbl = assignments[node.id] || '—';
-            return (
-              <g
-                key={node.id}
-                transform={`translate(${node.x}, ${node.y})`}
-                className="cursor-pointer"
-                onClick={() => node.guest && onSelectGuest?.(node.guest)}
-              >
-                <circle
-                  r="19"
-                  fill="#FFFFFF"
-                  stroke="#B8862D"
-                  strokeWidth="2"
-                  className="transition-transform hover:scale-110"
-                />
-                <text
-                  textAnchor="middle"
-                  y="-2"
-                  fontSize="8.5"
-                  fontWeight="700"
-                  fill={COLORS.ink}
-                >
-                  {nameShort}
-                </text>
-                <text
-                  textAnchor="middle"
-                  y="9"
-                  fontSize="7.5"
-                  fontWeight="600"
-                  fill={COLORS.gold}
-                >
-                  {tbl}
-                </text>
-              </g>
-            );
-          })}
-        </svg>
-
-        {selectedEdge && (
-          <div className="absolute bottom-3 left-3 right-3 flex items-center justify-between rounded-xl border border-[#E5D3A8] bg-white/95 px-4 py-2.5 text-xs shadow-md backdrop-blur">
-            <div>
-              <span className="font-semibold text-[#2C261E]">
-                {guestMap[selectedEdge.a]?.name}
-              </span>
-              <span className="mx-2 text-[#B8862D]">vs</span>
-              <span className="font-semibold text-[#2C261E]">
-                {guestMap[selectedEdge.b]?.name}
-              </span>
-              <span className="ml-3 rounded-full bg-[#F6EBD2] px-2 py-0.5 font-medium text-[#9A6F22]">
-                {selectedEdge.type.toUpperCase()} · {selectedEdge.severity}/10
-              </span>
-            </div>
-            <button
-              onClick={() => setSelectedEdge(null)}
-              className="text-[#6E6353] hover:text-[#2C261E]"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Legend */}
-      <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-[#6E6353]">
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-[#C84B4B]" /> Feud (hard sep ≥ 8)
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-[#2E7D5B]" /> Friend
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="h-2.5 w-2.5 rounded-full bg-[#D5BC84]" /> Family
-        </span>
-      </div>
-    </div>
-  );
-}
-
-/**
  * Interactive SVG Floor Plan (Reusable across Floor Plan, Overview Mini-Map, Chaos Lab, Winter Comfort)
  */
 function VenueFloorPlanSVG({
@@ -869,10 +567,25 @@ function VenueFloorPlanSVG({
     return set;
   }, [wedding.edges, plan.assignments]);
 
+  const svgBounds = useMemo(() => {
+    const xs = wedding.tables.map((t) => Number(t.x) || 0);
+    const ys = wedding.tables.map((t) => Number(t.y) || 0);
+    const width = Math.max(920, (xs.length ? Math.max(...xs) : 820) + 95);
+    const height = Math.max(560, (ys.length ? Math.max(...ys) : 495) + 95);
+    const stageWidth = Math.min(440, Math.round(width * 0.44));
+    return {
+      width,
+      height,
+      stageX: Math.round((width - stageWidth) / 2),
+      stageWidth,
+      centerX: Math.round(width / 2),
+    };
+  }, [wedding.tables]);
+
   return (
     <svg
-      viewBox="0 0 920 560"
-      className={`w-full select-none ${compact ? 'h-[260px]' : 'h-[470px] sm:h-[520px]'}`}
+      viewBox={`0 0 ${svgBounds.width} ${svgBounds.height}`}
+      className={`w-full select-none ${compact ? 'h-[240px]' : 'h-[360px] sm:h-[420px] xl:h-[470px]'}`}
     >
       {/* Background & Thermal Heatmap */}
       <defs>
@@ -889,8 +602,8 @@ function VenueFloorPlanSVG({
       <rect
         x="16"
         y="16"
-        width="888"
-        height="528"
+        width={svgBounds.width - 32}
+        height={svgBounds.height - 32}
         rx="24"
         fill={heatmapMode ? 'url(#thermalHeat)' : '#FBF8F1'}
         stroke="#E5D3A8"
@@ -898,9 +611,9 @@ function VenueFloorPlanSVG({
       />
 
       {/* Main Stage & Heaters */}
-      <g transform="translate(260, 34)">
+      <g transform={`translate(${svgBounds.stageX}, 34)`}>
         <rect
-          width="400"
+          width={svgBounds.stageWidth}
           height="58"
           rx="16"
           fill="#EFE0BE"
@@ -908,7 +621,7 @@ function VenueFloorPlanSVG({
           strokeWidth="1.5"
         />
         <text
-          x="200"
+          x={svgBounds.stageWidth / 2}
           y="27"
           textAnchor="middle"
           fontSize="13"
@@ -920,7 +633,7 @@ function VenueFloorPlanSVG({
           MAIN STAGE &amp; HEATERS
         </text>
         <text
-          x="200"
+          x={svgBounds.stageWidth / 2}
           y="45"
           textAnchor="middle"
           fontSize="10"
@@ -932,8 +645,8 @@ function VenueFloorPlanSVG({
 
       {/* Entrance indicator at bottom */}
       <text
-        x="460"
-        y="536"
+        x={svgBounds.centerX}
+        y={svgBounds.height - 24}
         textAnchor="middle"
         fontSize="10"
         fontWeight="600"
@@ -1115,8 +828,11 @@ export default function App() {
   const [lastDiff, setLastDiff] = useState(null);
   const [activeChaosLabel, setActiveChaosLabel] = useState(null);
   const [isSolving, setIsSolving] = useState(false);
+  const [actionError, setActionError] = useState(null);
   const [movedHighlightIds, setMovedHighlightIds] = useState(new Set());
   const movedTimerRef = useRef(null);
+  const solveTimerRef = useRef(null);
+  const chaosTimerRef = useRef(null);
 
   // UI Selection & Filters
   const [selectedTableId, setSelectedTableId] = useState('T6');
@@ -1132,7 +848,9 @@ export default function App() {
     { id: 3, text: 'Cold-sensitive guests prioritized to Stage Zone', badge: 'Optimal', tone: 'gold' },
   ]);
 
-  // Seed initial history once
+  const apiEnabled = isApiConfigured();
+
+  // Seed initial history & hydrate from Live API when VITE_API_URL is configured
   useEffect(() => {
     setHistory([plan]);
     // Inject Google Fonts for Playfair Display & Inter
@@ -1145,6 +863,50 @@ export default function App() {
         'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap';
       document.head.appendChild(link);
     }
+
+    let cancelled = false;
+    if (apiEnabled) {
+      (async () => {
+        setIsSolving(true);
+        setActionError(null);
+        try {
+          const demo = await apiGetDemoWedding();
+          if (cancelled) return;
+          const [solveRes, priorPlans] = await Promise.all([
+            apiSolveWedding(demo),
+            apiGetPlans(demo.weddingId).catch(() => []),
+          ]);
+          if (cancelled) return;
+          const nextPlan = solveRes?.plan || solveRes;
+          setWedding(demo);
+          setLocked({});
+          setPlan(nextPlan);
+          setSelectedTableId(demo.tables?.[5]?.id || demo.tables?.[0]?.id || 't1');
+          const combined = Array.isArray(priorPlans) && priorPlans.length
+            ? [nextPlan, ...priorPlans.filter((p) => p.version !== nextPlan.version).reverse()]
+            : [nextPlan];
+          setHistory(combined);
+          addLog(
+            `Loaded ${demo.weddingId} (${demo.guests.length} guests) & solved v${nextPlan.version}`,
+            nextPlan.status,
+            nextPlan.status === 'OPTIMAL' ? 'green' : nextPlan.status === 'INFEASIBLE' ? 'red' : 'gold'
+          );
+        } catch (err) {
+          if (!cancelled) {
+            setActionError(`Live API load failed (${err?.message || 'error'}). Showing local demo.`);
+          }
+        } finally {
+          if (!cancelled) setIsSolving(false);
+        }
+      })();
+    }
+
+    return () => {
+      cancelled = true;
+      if (movedTimerRef.current) clearTimeout(movedTimerRef.current);
+      if (solveTimerRef.current) clearTimeout(solveTimerRef.current);
+      if (chaosTimerRef.current) clearTimeout(chaosTimerRef.current);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1192,31 +954,82 @@ export default function App() {
   }, []);
 
   // API Action: Generate / Re-solve Seating
-  const handleSolve = useCallback(() => {
+  const handleSolve = useCallback(async () => {
+    if (isSolving) return;
+    setActionError(null);
     setIsSolving(true);
-    setTimeout(() => {
-      const nextPlan = runMockSolve(wedding, locked, plan, (plan.version || 1) + 1);
-      setPlan(nextPlan);
-      setHistory((prev) => [nextPlan, ...prev]);
-      setIsSolving(false);
-      addLog(
-        `Solver generated Plan v${nextPlan.version} (${nextPlan.status}, Peace ${nextPlan.peaceScore})`,
-        nextPlan.status,
-        nextPlan.status === 'OPTIMAL' ? 'green' : nextPlan.status === 'INFEASIBLE' ? 'red' : 'gold'
-      );
+
+    if (apiEnabled) {
+      try {
+        const res = await apiSolveWedding(wedding, locked);
+        const nextPlan = res?.plan || res;
+        setPlan(nextPlan);
+        setHistory((prev) => [nextPlan, ...prev]);
+        addLog(
+          `Solver generated Plan v${nextPlan.version} (${nextPlan.status}, Peace ${nextPlan.peaceScore})`,
+          nextPlan.status,
+          nextPlan.status === 'OPTIMAL' ? 'green' : nextPlan.status === 'INFEASIBLE' ? 'red' : 'gold'
+        );
+      } catch (err) {
+        setActionError(err?.message || 'Failed to solve seating plan.');
+      } finally {
+        setIsSolving(false);
+      }
+      return;
+    }
+
+    if (solveTimerRef.current) clearTimeout(solveTimerRef.current);
+    solveTimerRef.current = setTimeout(() => {
+      try {
+        const nextPlan = runMockSolve(wedding, locked, plan, (plan.version || 1) + 1);
+        setPlan(nextPlan);
+        setHistory((prev) => [nextPlan, ...prev]);
+        addLog(
+          `Solver generated Plan v${nextPlan.version} (${nextPlan.status}, Peace ${nextPlan.peaceScore})`,
+          nextPlan.status,
+          nextPlan.status === 'OPTIMAL' ? 'green' : nextPlan.status === 'INFEASIBLE' ? 'red' : 'gold'
+        );
+      } catch (err) {
+        setActionError(err?.message || 'Failed to solve seating plan.');
+      } finally {
+        setIsSolving(false);
+        solveTimerRef.current = null;
+      }
     }, 450);
-  }, [wedding, locked, plan, addLog]);
+  }, [apiEnabled, isSolving, wedding, locked, plan, addLog]);
 
   // API Action: Trigger Chaos Event & Animate diff.moved
   const handleChaos = useCallback(
-    (label, event) => {
+    async (label, event) => {
+      if (isSolving) return;
+      setActionError(null);
       setIsSolving(true);
       setActiveChaosLabel(label);
-      setTimeout(() => {
-        const res = runMockChaos(wedding, plan, event, locked);
+
+      const applyResult = (res) => {
         setWedding(res.wedding);
         setPlan(res.plan);
-        setLocked(res.locked);
+        if (res.locked) {
+          setLocked(res.locked);
+        } else if (event.type === 'baraat_early') {
+          const count = event.params?.count || 20;
+          const nextLocked = { ...locked };
+          res.wedding.guests.slice(0, count).forEach((g) => {
+            if (res.plan.assignments?.[g.id]) {
+              nextLocked[g.id] = res.plan.assignments[g.id];
+            }
+          });
+          setLocked(nextLocked);
+        } else if (event.type === 'table_collapse') {
+          const collapsedId = event.params?.tableId;
+          setLocked((prev) => {
+            const next = { ...prev };
+            Object.keys(next).forEach((gid) => {
+              if (next[gid] === collapsedId) delete next[gid];
+            });
+            return next;
+          });
+        }
         setLastDiff(res.diff);
         setHistory((prev) => [res.plan, ...prev]);
 
@@ -1233,10 +1046,64 @@ export default function App() {
           res.plan.status === 'INFEASIBLE' ? 'Infeasible' : 'Recovered',
           res.plan.status === 'INFEASIBLE' ? 'red' : 'gold'
         );
-        setIsSolving(false);
+      };
+
+      if (apiEnabled) {
+        try {
+          const res = await apiApplyChaos(wedding, plan, event);
+          applyResult(res);
+        } catch (err) {
+          setActionError(err?.message || 'Failed to apply chaos event.');
+        } finally {
+          setIsSolving(false);
+        }
+        return;
+      }
+
+      if (chaosTimerRef.current) clearTimeout(chaosTimerRef.current);
+      chaosTimerRef.current = setTimeout(() => {
+        try {
+          const res = runMockChaos(wedding, plan, event, locked);
+          applyResult(res);
+        } catch (err) {
+          setActionError(err?.message || 'Failed to apply chaos event.');
+        } finally {
+          setIsSolving(false);
+          chaosTimerRef.current = null;
+        }
       }, 600);
     },
-    [wedding, plan, locked, addLog]
+    [apiEnabled, isSolving, wedding, plan, locked, addLog]
+  );
+
+  const handleAddEdge = useCallback(
+    async (edge) => {
+      const nextWedding = {
+        ...wedding,
+        edges: [...wedding.edges, edge],
+      };
+      setWedding(nextWedding);
+      addLog(`Added ${edge.type} edge (${edge.a} ↔ ${edge.b}, sev ${edge.severity})`, 'Edge', 'gold');
+
+      if (apiEnabled) {
+        try {
+          setIsSolving(true);
+          const res = await apiSolveWedding(nextWedding, locked);
+          const nextPlan = res?.plan || res;
+          setPlan(nextPlan);
+          setHistory((prev) => [nextPlan, ...prev]);
+        } catch (err) {
+          setActionError(err?.message || 'Added edge locally, but re-solve failed.');
+        } finally {
+          setIsSolving(false);
+        }
+      } else {
+        const nextPlan = runMockSolve(nextWedding, locked, plan, (plan.version || 1) + 1);
+        setPlan(nextPlan);
+        setHistory((prev) => [nextPlan, ...prev]);
+      }
+    },
+    [apiEnabled, wedding, locked, plan, addLog]
   );
 
   const handleToggleLock = (guestId) => {
@@ -1251,16 +1118,53 @@ export default function App() {
     });
   };
 
-  const handleResetDemo = () => {
+  const handleResetDemo = async () => {
+    if (solveTimerRef.current) {
+      clearTimeout(solveTimerRef.current);
+      solveTimerRef.current = null;
+    }
+    if (chaosTimerRef.current) {
+      clearTimeout(chaosTimerRef.current);
+      chaosTimerRef.current = null;
+    }
+    if (movedTimerRef.current) {
+      clearTimeout(movedTimerRef.current);
+      movedTimerRef.current = null;
+    }
+    setActionError(null);
+    setSelectedGuest(null);
+    setLastDiff(null);
+    setActiveChaosLabel(null);
+    setMovedHighlightIds(new Set());
+
+    if (apiEnabled) {
+      try {
+        setIsSolving(true);
+        const fresh = await apiGetDemoWedding();
+        const solveRes = await apiSolveWedding(fresh);
+        const freshPlan = solveRes?.plan || solveRes;
+        setWedding(fresh);
+        setLocked({});
+        setPlan(freshPlan);
+        setHistory([freshPlan]);
+        setSelectedTableId(fresh.tables?.[5]?.id || fresh.tables?.[0]?.id || 't1');
+        addLog(`Demo wedding reset (${fresh.weddingId})`, 'Reset', 'gold');
+      } catch (err) {
+        setActionError(err?.message || 'Failed to reset demo from API.');
+      } finally {
+        setIsSolving(false);
+      }
+      return;
+    }
+
     const fresh = createSeededDemoWedding();
     const freshPlan = runMockSolve(fresh, {}, null, 1);
+    setIsSolving(false);
+    setSelectedTableId('T6');
     setWedding(fresh);
     setLocked({});
     setPlan(freshPlan);
     setHistory([freshPlan]);
-    setLastDiff(null);
-    setActiveChaosLabel(null);
-    setMovedHighlightIds(new Set());
     addLog('Demo wedding reset to baseline v1', 'Reset', 'gold');
   };
 
@@ -1349,7 +1253,7 @@ export default function App() {
       </div>
 
       {/* 3-Card Bento Grid */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
         {/* Card 1: Interactive Mini-Map */}
         <div
           onClick={() => setRoute('floorplan')}
@@ -1675,8 +1579,8 @@ export default function App() {
         </div>
 
         {/* Main SVG + Right Inspector Drawer */}
-        <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-          <div className="rounded-2xl border border-[#E5D3A8] bg-white p-4 shadow-sm xl:col-span-8">
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <div className="rounded-2xl border border-[#E5D3A8] bg-white p-4 shadow-sm lg:col-span-7 xl:col-span-8">
             <VenueFloorPlanSVG
               wedding={wedding}
               plan={plan}
@@ -1708,7 +1612,7 @@ export default function App() {
           </div>
 
           {/* Right Table Inspector Drawer */}
-          <div className="rounded-2xl border border-[#E5D3A8] bg-white p-5 shadow-sm xl:col-span-4">
+          <div className="rounded-2xl border border-[#E5D3A8] bg-white p-5 shadow-sm lg:col-span-5 xl:col-span-4">
             {selectedTable && (
               <>
                 <div className="flex items-start justify-between border-b border-[#EFE4CB] pb-4">
@@ -1784,12 +1688,12 @@ export default function App() {
     const feuds = wedding.edges.filter((e) => e.type === 'feud');
     return (
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
-        <div className="xl:col-span-8">
+        <div className="xl:col-span-8 min-h-[540px]">
           <DramaGraph
             guests={wedding.guests}
             edges={wedding.edges}
             assignments={plan.assignments}
-            onSelectGuest={(g) => setSelectedGuest(g)}
+            onAddEdge={handleAddEdge}
           />
         </div>
         <div className="space-y-5 xl:col-span-4">
@@ -1914,7 +1818,20 @@ export default function App() {
     );
   };
 
-  const renderChaos = () => (
+  const renderChaos = () => {
+    const heaterTableIds = wedding.tables
+      .filter((t) => t.available !== false)
+      .slice(0, 2)
+      .map((t) => t.id);
+    const collapseTarget =
+      wedding.tables.find((t) => !t.accessible && t.available !== false) ||
+      wedding.tables[5] ||
+      wedding.tables[0];
+    const collapseId = collapseTarget?.id || 'T6';
+    const collapseAlreadyDone = collapseTarget ? collapseTarget.available === false : true;
+    const defaultFamily = wedding.guests[0]?.family || 'Sharma';
+
+    return (
     <div className="space-y-5">
       {/* Error Banner if INFEASIBLE */}
       {plan.status === 'INFEASIBLE' && (
@@ -1942,28 +1859,32 @@ export default function App() {
           },
           {
             label: 'Heater dies',
-            desc: 'Tables T1 & T2 lose 50° warmth',
-            event: { type: 'heater_dies', params: { tableIds: ['T1', 'T2'] } },
+            desc: `Tables ${heaterTableIds.join(' & ')} lose 50° warmth`,
+            event: { type: 'heater_dies', params: { tableIds: heaterTableIds } },
+            disabled: heaterTableIds.length === 0,
             icon: Snowflake,
           },
           {
             label: '20 uninvited cousins',
-            desc: 'Add 20 Sharma family guests',
-            event: { type: 'extra_guests', params: { count: 20, family: 'Sharma' } },
+            desc: `Add 20 ${defaultFamily} family guests`,
+            event: { type: 'extra_guests', params: { count: 20, family: defaultFamily } },
             icon: Users,
           },
           {
-            label: 'Table 6 collapses',
-            desc: 'Table T6 becomes unavailable',
-            event: { type: 'table_collapse', params: { tableId: 'T6' } },
+            label: `Table ${collapseId} collapses`,
+            desc: collapseAlreadyDone
+              ? `Table ${collapseId} already collapsed`
+              : `Table ${collapseId} becomes unavailable`,
+            event: { type: 'table_collapse', params: { tableId: collapseId } },
+            disabled: collapseAlreadyDone,
             icon: AlertTriangle,
           },
         ].map((btn) => (
           <button
             key={btn.label}
-            disabled={isSolving}
+            disabled={isSolving || btn.disabled}
             onClick={() => handleChaos(btn.label, btn.event)}
-            className={`group rounded-2xl border p-4 text-left transition-all disabled:opacity-60 ${
+            className={`group rounded-2xl border p-4 text-left transition-all disabled:cursor-not-allowed disabled:opacity-60 ${
               activeChaosLabel === btn.label
                 ? 'border-[#C84B4B] bg-[#FCEAEA]/60 shadow-md'
                 : 'border-[#E5D3A8] bg-white hover:border-[#B8862D] hover:shadow-md'
@@ -1984,8 +1905,8 @@ export default function App() {
       </div>
 
       {/* Recovery Map + Diff Summary */}
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-        <div className="rounded-2xl border border-[#E5D3A8] bg-white p-4 shadow-sm xl:col-span-8">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+        <div className="rounded-2xl border border-[#E5D3A8] bg-white p-4 shadow-sm lg:col-span-7 xl:col-span-8">
           <div className="mb-2 flex items-center justify-between">
             <h3 className="font-serif text-lg font-semibold text-[#2C261E]">
               Live Recovery Map {isSolving ? '· Calculating...' : ''}
@@ -2012,7 +1933,7 @@ export default function App() {
           )}
         </div>
 
-        <div className="space-y-4 xl:col-span-4">
+        <div className="space-y-4 lg:col-span-5 xl:col-span-4">
           <div className="rounded-2xl border border-[#E5D3A8] bg-white p-5 shadow-sm">
             <h3 className="font-serif text-lg font-semibold text-[#2C261E]">
               Recovery Diff Summary
@@ -2084,7 +2005,8 @@ export default function App() {
         </div>
       </div>
     </div>
-  );
+    );
+  };
 
   const renderHistory = () => {
     const ordered = [...history].reverse();
@@ -2282,7 +2204,7 @@ export default function App() {
     >
       {/* Desktop Sidebar */}
       <aside
-        className="hidden w-64 shrink-0 flex-col justify-between border-r lg:flex"
+        className="hidden w-64 shrink-0 flex-col justify-between border-r lg:sticky lg:top-0 lg:flex lg:h-screen"
         style={{
           background: `linear-gradient(180deg, ${COLORS.sidebarBg} 0%, ${COLORS.sidebarAlt} 100%)`,
           borderColor: COLORS.sidebarBorder,
@@ -2338,7 +2260,9 @@ export default function App() {
             </div>
             <div className="min-w-0">
               <p className="truncate text-xs font-bold text-[#2C261E]">Arjun K. • Planner</p>
-              <p className="truncate text-[10px] text-[#6E6353]">Dec 2026 · Mock Mode</p>
+              <p className="truncate text-[10px] text-[#6E6353]">
+                Dec 2026 · {apiEnabled ? 'Live API' : 'Mock Mode'}
+              </p>
             </div>
           </div>
         </div>
@@ -2422,7 +2346,20 @@ export default function App() {
         </header>
 
         {/* Active Route Content */}
-        <div className="mx-auto max-w-7xl p-4 sm:p-8">
+        <div className="mx-auto max-w-7xl p-4 sm:p-6">
+          {actionError && (
+            <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-[#C84B4B] bg-[#FCEAEA] px-4 py-3 text-xs font-medium text-[#7A2323]">
+              <span>{actionError}</span>
+              <button
+                type="button"
+                onClick={() => setActionError(null)}
+                className="rounded p-1 hover:bg-white/60"
+                aria-label="Dismiss error"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
           {route === 'overview' && renderOverview()}
           {route === 'guests' && renderGuests()}
           {route === 'floorplan' && renderFloorPlan()}
